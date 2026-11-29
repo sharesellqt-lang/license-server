@@ -252,17 +252,27 @@ async function copyObject(sourceKey, destinationKey) {
     };
 }
 
-async function deleteObject(key) {
+async function deleteObject(key, providerOverride = null) {
     validateKey(key);
 
-    if (getProvider() === "local") {
+    const provider = providerOverride
+        ? String(providerOverride).toLowerCase()
+        : getProvider();
+
+    if (!["local", "r2"].includes(provider)) {
+        throw new Error("INVALID_MARKETPLACE_STORAGE_PROVIDER");
+    }
+
+    if (provider === "local") {
         const target = getLocalPath(key);
 
-        await fs.promises.rm(target, {
-            force: true
-        });
+        await fs.promises.rm(target, { force: true });
 
-        return { key, deleted: true };
+        return {
+            key,
+            provider: "local",
+            deleted: true
+        };
     }
 
     const config = getS3Config();
@@ -274,10 +284,10 @@ async function deleteObject(key) {
 
     return {
         key,
+        provider: "r2",
         deleted: true
     };
 }
-
 function getStorageInfo() {
     return {
         provider: getProvider(),

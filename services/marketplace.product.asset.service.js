@@ -386,6 +386,7 @@ async function insertFileAndScan(
         fileRole,
         originalName,
         storageKey,
+        storageProvider,
         mimeType,
         fileSize,
         fileHash,
@@ -398,16 +399,18 @@ async function insertFileAndScan(
             file_role,
             original_name,
             storage_key,
+            storage_provider,
             mime_type,
             file_size,
             file_hash,
             uploaded_by_user_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
             productId,
             fileRole,
             originalName,
             storageKey,
+            storageProvider,
             mimeType,
             fileSize,
             fileHash,
@@ -471,7 +474,7 @@ async function attachProductFile(
             storageKey,
             hash
         );
-
+        const storageProvider = storageService.getProvider();
         conn = await db.getConnection();
         await conn.beginTransaction();
 
@@ -493,6 +496,7 @@ async function attachProductFile(
             fileRole,
             originalName,
             storageKey,
+            storageProvider,
             mimeType: file.mimetype,
             fileSize: file.size,
             fileHash: hash,
@@ -576,7 +580,7 @@ async function replaceProductThumbnail(
             storageKey,
             hash
         );
-
+        const storageProvider = storageService.getProvider();
         conn = await db.getConnection();
         await conn.beginTransaction();
 
@@ -612,6 +616,7 @@ async function replaceProductThumbnail(
             fileRole: "thumbnail",
             originalName,
             storageKey,
+            storageProvider,
             mimeType: file.mimetype,
             fileSize: file.size,
             fileHash: hash,
@@ -802,6 +807,7 @@ async function getMyProductFiles(userId, productId) {
              LEFT JOIN marketplace_file_scans s
                ON s.storage_key = f.storage_key
              WHERE f.product_id = ?
+             AND f.is_active = 1
              ORDER BY f.id DESC`,
             [productId]
         );
@@ -840,18 +846,16 @@ async function deleteProductFile(
         }
 
         const [files] = await conn.execute(
-            `SELECT id, storage_key, file_role, is_active
+            `SELECT id, storage_key, storage_provider,
+                    file_role, is_active
              FROM marketplace_product_files
-             WHERE id = ?
-               AND product_id = ?
+             WHERE id = ? AND product_id = ?
              LIMIT 1
              FOR UPDATE`,
             [fileId, productId]
         );
 
-        if (!files.length) {
-            fail("PRODUCT_FILE_NOT_FOUND");
-        }
+        if (!files.length) fail("PRODUCT_FILE_NOT_FOUND");
 
         const file = files[0];
 
@@ -859,17 +863,11 @@ async function deleteProductFile(
             fail("USE_PRODUCT_THUMBNAIL_ENDPOINT");
         }
 
-        if (!file.is_active) {
-            await conn.commit();
-            committed = true;
-
-            return {
-                id: fileId,
-                deleted: true,
-                alreadyDeleted: true,
-                storageRetained: true
-            };
+        if (!["local", "r2"].includes(file.storage_provider)) {
+            fail("PRODUCT_FILE_STORAGE_PROVIDER_INVALID");
         }
+
+        // Kiểm tra tham chiếu kể cả khi file đã inactive.
         const [demos] = await conn.execute(
             `SELECT id
              FROM marketplace_product_demos
@@ -909,39 +907,67 @@ async function deleteProductFile(
             fail("PRODUCT_FILE_IN_USE_BY_DELIVERY");
         }
 
-        // Soft deactivate để giữ lịch sử và tránh xóa nhầm object.
-        await conn.execute(
-            `UPDATE marketplace_product_files
-             SET is_active = 0
-             WHERE id = ?
-               AND product_id = ?`,
-            [fileId, productId]
-        );
+        if (Number(file.is_active) === 1) {
+            await conn.execute(
+                `UPDATE marketplace_product_files
+                 SET is_active = 0
+                 WHERE id = ? AND product_id = ?`,
+                [fileId, productId]
+            );
 
-        await writeAudit(conn, {
-            actorUserId: userId,
-            action: "marketplace.product.file_deleted",
-            entityType: "marketplace_product_file",
-            entityId: String(fileId),
-            oldData: {
-                productId,
-                fileRole: file.file_role,
-                storageKey: file.storage_key
-            },
-            newData: {
-                isActive: false
-            },
-            ipAddress: audit.ipAddress || null,
-            userAgent: audit.userAgent || null
-        });
+            await writeAudit(conn, {
+                actorUserId: userId,
+                action: "marketplace.product.file_deleted",
+                entityType: "marketplace_product_file",
+                entityId: String(fileId),
+                oldData: {
+                    productId,
+                    fileRole: file.file_role,
+                    storageKey: file.storage_key,
+                    storageProvider: file.storage_provider
+                },
+                newData: {
+                    isActive: false
+                },
+                ipAddress: audit.ipAddress || null,
+                userAgent: audit.userAgent || null
+            });
+        }
 
         await conn.commit();
         committed = true;
 
+        let storageDeleted = false;
+        let cleanupPending = false;
+
+        // Chỉ xóa file vật lý local.
+        // R2 được giữ nguyên theo chính sách bảo toàn object.
+        if (file.storage_provider === "local") {
+            try {
+                await storageService.deleteObject(
+                    file.storage_key,
+                    "local"
+                );
+
+                storageDeleted = true;
+            } catch (error) {
+                cleanupPending = true;
+
+                console.error(
+                    "[MARKETPLACE LOCAL FILE DELETE ERROR]",
+                    file.storage_key,
+                    error.message
+                );
+            }
+        }
+
         return {
             id: fileId,
             deleted: true,
-            storageRetained: true
+            alreadyDeleted: Number(file.is_active) !== 1,
+            storageProvider: file.storage_provider,
+            storageDeleted,
+            cleanupPending
         };
     } catch (error) {
         if (conn && !committed) {
