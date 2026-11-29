@@ -860,9 +860,16 @@ async function deleteProductFile(
         }
 
         if (!file.is_active) {
-            fail("PRODUCT_FILE_ALREADY_INACTIVE");
-        }
+            await conn.commit();
+            committed = true;
 
+            return {
+                id: fileId,
+                deleted: true,
+                alreadyDeleted: true,
+                storageRetained: true
+            };
+        }
         const [demos] = await conn.execute(
             `SELECT id
              FROM marketplace_product_demos
