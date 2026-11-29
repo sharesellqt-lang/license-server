@@ -368,21 +368,18 @@ async function getJobFile(scannerId, jobId) {
 // Đối chiếu tất cả hash của cùng storage_key.
 // Từ chối nếu thiếu, sai định dạng hoặc mâu thuẫn.
 // ========================================
+
 async function getExpectedFileHash(conn, storageKey) {
     const [rows] = await conn.execute(
         `SELECT file_hash
          FROM marketplace_product_files
          WHERE storage_key = ?
-           AND file_hash IS NOT NULL
-           AND file_hash <> ''
 
          UNION ALL
 
          SELECT file_hash
          FROM marketplace_delivery_version_files
-         WHERE storage_key = ?
-           AND file_hash IS NOT NULL
-           AND file_hash <> ''`,
+         WHERE storage_key = ?`,
         [storageKey, storageKey]
     );
 
@@ -505,7 +502,9 @@ async function completeJob(scannerId, jobId, data = {}) {
              WHERE storage_key = ?`,
             [
                 result,
-                safeText(data.clamavVersion, 100) || "ClamAV",
+                safeText(data.scanEngine, 100) ||
+                safeText(data.clamavVersion, 100) ||
+                "Unknown",
                 safeText(data.signatureVersion, 100),
                 safeText(data.details, MAX_DETAILS_LENGTH),
                 job.storage_key

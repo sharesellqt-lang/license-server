@@ -242,6 +242,7 @@ router.post(
                 result: req.body.result,
                 fileHash: req.body.fileHash,
                 clamavVersion: req.body.clamavVersion,
+                scanEngine: req.body.scanEngine,
                 signatureVersion: req.body.signatureVersion,
                 details: req.body.details
             }
@@ -291,7 +292,8 @@ const knownErrors = {
     SCAN_JOB_NOT_AVAILABLE: 409,
     SCAN_RECORD_NOT_FOUND: 409,
     SCAN_FILE_HASH_MISSING: 409,
-    SCAN_FILE_HASH_MISMATCH: 409
+    SCAN_FILE_HASH_MISMATCH: 409,
+    SCAN_FILE_HASH_CONFLICT: 409
 };
 
 

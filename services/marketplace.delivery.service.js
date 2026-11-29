@@ -199,6 +199,7 @@ async function consumeAuthorization(conn, authorizationId, userId, versionId) {
     }
 }
 
+
 async function validateProductFiles(conn, productId, fileIds) {
     if (!fileIds.length) return [];
 
@@ -206,17 +207,20 @@ async function validateProductFiles(conn, productId, fileIds) {
 
     const [files] = await conn.execute(
         `SELECT
-            id,
-            original_name,
-            storage_key,
-            mime_type,
-            file_size,
-            file_hash
-         FROM marketplace_product_files
-         WHERE product_id = ?
-           AND file_role = 'delivery'
-           AND is_active = 1
-           AND id IN (${placeholders})
+            f.id,
+            f.original_name,
+            f.storage_key,
+            f.mime_type,
+            f.file_size,
+            f.file_hash,
+            s.scan_status
+         FROM marketplace_product_files f
+         LEFT JOIN marketplace_file_scans s
+            ON s.storage_key = f.storage_key
+         WHERE f.product_id = ?
+           AND f.file_role = 'delivery'
+           AND f.is_active = 1
+           AND f.id IN (${placeholders})
          FOR UPDATE`,
         [productId, ...fileIds]
     );
@@ -225,8 +229,13 @@ async function validateProductFiles(conn, productId, fileIds) {
         fail("INVALID_DELIVERY_FILES");
     }
 
+    if (files.some(file => file.scan_status !== "clean")) {
+        fail("PRODUCT_FILE_NOT_SCANNED_CLEAN");
+    }
+
     return files;
 }
+
 
 async function createVersion(
     conn,
