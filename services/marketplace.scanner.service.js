@@ -370,14 +370,18 @@ async function getJobFile(scannerId, jobId) {
 // ========================================
 
 async function getExpectedFileHash(conn, storageKey) {
-    const [rows] = await conn.execute(
-        `SELECT file_hash
+        const [rows] = await conn.execute(
+        `SELECT
+             CAST(file_hash AS CHAR CHARACTER SET ascii)
+                 COLLATE ascii_bin AS file_hash
          FROM marketplace_product_files
          WHERE storage_key = ?
 
          UNION ALL
 
-         SELECT file_hash
+         SELECT
+             CAST(file_hash AS CHAR CHARACTER SET ascii)
+                 COLLATE ascii_bin AS file_hash
          FROM marketplace_delivery_version_files
          WHERE storage_key = ?`,
         [storageKey, storageKey]
