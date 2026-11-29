@@ -17,6 +17,9 @@ const allowedTypes = {
     "application/pdf": ".pdf",
     "application/zip": ".zip",
     "application/x-zip-compressed": ".zip",
+    "application/vnd.rar": ".rar",
+    "application/x-rar-compressed": ".rar",
+    "application/x-rar": ".rar",
     "video/mp4": ".mp4",
     "text/plain": ".txt"
 };

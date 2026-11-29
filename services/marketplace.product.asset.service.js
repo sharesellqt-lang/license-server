@@ -228,6 +228,42 @@ async function validateSignature(file) {
             }
         }
 
+const rarTypes = [
+    "application/vnd.rar",
+    "application/x-rar-compressed",
+    "application/x-rar"
+];
+
+if (rarTypes.includes(file.mimetype)) {
+    const handle = await fs.promises.open(file.path, "r");
+
+    try {
+        const buffer = Buffer.alloc(8);
+        const { bytesRead } = await handle.read(
+            buffer,
+            0,
+            8,
+            0
+        );
+
+        if (bytesRead < 7) return false;
+
+        const rar4 = Buffer.from([
+            0x52, 0x61, 0x72, 0x21,
+            0x1A, 0x07, 0x00
+        ]);
+
+        const rar5 = Buffer.from([
+            0x52, 0x61, 0x72, 0x21,
+            0x1A, 0x07, 0x01, 0x00
+        ]);
+
+        return buffer.subarray(0, 7).equals(rar4) ||
+            buffer.equals(rar5);
+    } finally {
+        await handle.close();
+    }
+}
         const signature = signatures[file.mimetype];
 
         if (!signature) return false;
