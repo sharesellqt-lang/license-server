@@ -24,11 +24,35 @@ const allowedTypes = {
     "text/plain": ".txt"
 };
 
+const RAR_MIMES = [
+    "application/vnd.rar",
+    "application/x-rar-compressed",
+    "application/x-rar"
+];
+
+const GENERIC_MIMES = [
+    "application/octet-stream",
+    "application/x-download",
+    ""
+];
+
 const THUMBNAIL_TYPES = [
     "image/jpeg",
     "image/png",
     "image/webp"
 ];
+
+// Chuẩn hóa MIME cho RAR khi trình duyệt không nhận diện được định dạng.
+function normalizeFileMime(file) {
+    const mime = String(file.mimetype || "").toLowerCase();
+    const ext = path.extname(file.originalname || "").toLowerCase();
+
+    if (ext === ".rar" && (RAR_MIMES.includes(mime) || GENERIC_MIMES.includes(mime))) {
+        file.mimetype = "application/vnd.rar";
+    }
+
+    return file.mimetype;
+}
 
 const storage = multer.diskStorage({
     destination(req, file, cb) {
@@ -48,6 +72,8 @@ const storage = multer.diskStorage({
 
 // Upload file sản phẩm thông thường.
 const fileFilter = (req, file, cb) => {
+    normalizeFileMime(file);
+
     if (!allowedTypes[file.mimetype]) {
         return cb(new Error("INVALID_PRODUCT_FILE_TYPE"));
     }

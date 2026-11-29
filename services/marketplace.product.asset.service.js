@@ -61,6 +61,27 @@ function getOriginalName(file, fallback = "file") {
     ).slice(0, 255);
 }
 
+
+function normalizeProductMime(file) {
+    if (!file) return null;
+
+    const mime = String(file.mimetype || "").toLowerCase();
+    const ext = path.extname(file.originalname || "").toLowerCase();
+
+    const genericMimes = [
+        "",
+        "application/octet-stream",
+        "application/x-download"
+    ];
+
+    if (ext === ".rar" && genericMimes.includes(mime)) {
+        file.mimetype = "application/vnd.rar";
+    }
+
+    return file.mimetype;
+}
+
+
 function getStorageKey(file) {
     const filename = String(file?.filename || "");
 
@@ -414,10 +435,14 @@ async function attachProductFile(
 ) {
     productId = validId(productId);
 
-    if (!file) fail("PRODUCT_FILE_REQUIRED");
+   if (!file) fail("PRODUCT_FILE_REQUIRED");
+
+    normalizeProductMime(file);
+
     if (!FILE_ROLES.includes(fileRole)) {
         fail("INVALID_PRODUCT_FILE_ROLE");
     }
+
     if (!allowedTypes[file.mimetype]) {
         fail("INVALID_PRODUCT_FILE_TYPE");
     }
