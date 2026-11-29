@@ -210,6 +210,35 @@ async function getProductDetail(conn, productId) {
     };
 }
 
+async function ensureProductFilesClean(conn, productId) {
+    const [files] = await conn.execute(
+        `SELECT pf.id, pf.file_role, pf.original_name,
+                COALESCE(s.scan_status, 'missing') AS scan_status
+         FROM marketplace_product_files pf
+         LEFT JOIN marketplace_file_scans s
+            ON s.storage_key = pf.storage_key
+         WHERE pf.product_id = ?
+           AND pf.is_active = 1
+         FOR UPDATE`,
+        [productId]
+    );
+
+    const blockedFiles = files.filter(
+        file => file.scan_status !== "clean"
+    );
+
+    if (blockedFiles.length) {
+        const error = new Error("PRODUCT_FILES_SCAN_NOT_CLEAN");
+        error.code = "PRODUCT_FILES_SCAN_NOT_CLEAN";
+        error.blockedFiles = blockedFiles.map(file => ({
+            id: file.id,
+            fileRole: file.file_role,
+            fileName: file.original_name,
+            scanStatus: file.scan_status
+        }));
+        throw error;
+    }
+}
 // ========================================
 // SELLER: CREATE PRODUCT
 // ========================================
@@ -822,13 +851,17 @@ async function moderateProduct(
         }
 
         if (
-            decision === "suspended" &&
-            !["published", "approved", "pending_review", "under_review"].includes(product.status)
-        ) {
-            fail("PRODUCT_CANNOT_BE_SUSPENDED");
-        }
+    decision === "suspended" &&
+    !["published", "approved", "pending_review", "under_review"].includes(product.status)
+    ) {
+        fail("PRODUCT_CANNOT_BE_SUSPENDED");
+    }
 
-        const nextStatus = decision;
+    if (decision === "approved") {
+        await ensureProductFilesClean(conn, productId);
+    }
+
+    const nextStatus = decision;
 
         await conn.execute(
             `UPDATE marketplace_products
@@ -905,10 +938,11 @@ async function publishProduct(productId, actorUserId, audit = {}) {
         if (!rows.length) fail("PRODUCT_NOT_FOUND");
 
         const product = rows[0];
-
         if (product.status !== "approved") {
             fail("PRODUCT_NOT_APPROVED");
         }
+
+        await ensureProductFilesClean(conn, productId);
 
         await conn.execute(
             `UPDATE marketplace_products
