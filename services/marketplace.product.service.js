@@ -173,15 +173,20 @@ async function getProductDetail(conn, productId) {
 
     const product = products[0];
 
-    const [files] = await conn.execute(
-        `SELECT id, product_id, file_role, original_name,
-                mime_type, file_size, file_hash, version,
-                is_active, created_at
-         FROM marketplace_product_files
-         WHERE product_id = ?
-         ORDER BY id DESC`,
-        [productId]
-    );
+   const [files] = await conn.execute(
+    `SELECT pf.id, pf.product_id, pf.file_role, pf.original_name,
+            pf.mime_type, pf.file_size, pf.file_hash, pf.version,
+            pf.is_active, pf.created_at,
+            COALESCE(s.scan_status, 'missing') AS scan_status,
+            s.scan_engine, s.scan_signature_version,
+            s.last_error_code
+     FROM marketplace_product_files pf
+     LEFT JOIN marketplace_file_scans s
+        ON s.storage_key = pf.storage_key
+     WHERE pf.product_id = ?
+     ORDER BY pf.id DESC`,
+    [productId]
+);
 
     const [demos] = await conn.execute(
         `SELECT d.id, d.demo_type, d.title, d.description,
