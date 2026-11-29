@@ -22,6 +22,7 @@ const canEditProduct = requireContributorPermission("marketplace.product.edit");
 const canSubmitProduct = requireContributorPermission("marketplace.product.submit");
 const productAssetService = require("../services/marketplace.product.asset.service");
 const privateFileService = require("../services/marketplace.private-file.service");
+const settingsAdminService = require("../services/marketplace.settings.admin.service");
 const {
     upload,
     thumbnailUpload
@@ -636,6 +637,52 @@ router.post(
     }
 );
 
+// ========================================
+// SELLER: COMMISSION RATES
+// GET /api/marketplace/seller/commission-rates
+// ========================================
+
+router.get("/seller/commission-rates", async (req, res) => {
+    try {
+        const settings = await settingsAdminService.getSettings();
+
+        // Chỉ trả về hai cấu hình hoa hồng cần thiết cho Seller.
+        const rows = Array.isArray(settings?.settings)
+            ? settings.settings
+            : Object.values(settings?.groups || {}).flat();
+
+        const values = {};
+
+        rows.forEach(row => {
+            if (row?.key) {
+                values[row.key] = Number(row.value);
+            }
+        });
+
+        const seller = values.seller_commission_rate;
+        const platform = values.platform_commission_rate;
+
+        if (
+            !Number.isFinite(seller) ||
+            !Number.isFinite(platform) ||
+            seller < 0 ||
+            platform < 0 ||
+            Math.abs(seller + platform - 100) > 0.000001
+        ) {
+            throw new Error("INVALID_MARKETPLACE_COMMISSION_SETTINGS");
+        }
+
+        return res.json({
+            success: true,
+            data: {
+                seller_commission_rate: seller,
+                platform_commission_rate: platform
+            }
+        });
+    } catch (error) {
+        return handleError(res, error);
+    }
+});
 // ========================================
 // SELLER: PRODUCTS
 // ========================================
