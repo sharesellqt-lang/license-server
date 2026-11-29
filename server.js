@@ -15,27 +15,8 @@ const app = express();
 const projectService = require("./services/airdrop.project.service");
 const airdropRoutes = require("./routes/airdrop.routes");
 const marketplaceCommissionRelease = require("./services/marketplace.commission.release.service");
-
-app.use(express.json({ limit: "10mb" }));
-app.use(express.urlencoded({
-    extended: true,
-    limit: "10mb"
-}));
-app.use((req,res,next)=>{
-
-  console.log(
-    "REQ",
-    req.method,
-    req.originalUrl,
-    req.headers.origin
-  );
-
-  next();
-
-});
-
 // =========================
-// CORS CONFIG
+// CORS CONFIG - PHẢI ĐẶT TRƯỚC BODY PARSER
 // =========================
 const corsOptions = {
     origin: "https://sharesell.net",
@@ -46,6 +27,28 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 app.options("*", cors(corsOptions));
+
+// =========================
+// REQUEST LOG
+// =========================
+app.use((req, res, next) => {
+    console.log(
+        "REQ",
+        req.method,
+        req.originalUrl,
+        req.headers.origin
+    );
+    next();
+});
+
+// =========================
+// BODY PARSER
+// =========================
+app.use(express.json({ limit: "10mb" }));
+app.use(express.urlencoded({
+    extended: true,
+    limit: "10mb"
+}));
 
 // =========================
 // HEALTH CHECK
@@ -117,12 +120,6 @@ app.use(
   "/api/image-studio",
   require("./routes/image-studio.routes")
 );
-
-// =========================
-// BODY PARSER
-// =========================
-
-app.use(express.urlencoded({ extended: true }));
 
 // =========================
 // STATIC FILES
@@ -264,9 +261,6 @@ console.log("🔥 GOOGLE_CLIENT_ID:", GOOGLE_CLIENT_ID);
 console.log("🔥 JWT_SECRET:", JWT_SECRET ? "OK" : "MISSING");
 
 const WP_API = "https://sharesell.net/wp-json/wp/v2/posts";
-
-
-app.use(express.json());
 const OpenAI = require("openai");
 
 let openai = null;
