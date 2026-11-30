@@ -324,6 +324,8 @@ function sendError(res, error) {
         "AFFILIATE_SETTLEMENT_CURRENCY_INVALID",
         "AFFILIATE_SETTLEMENT_ADVICE_GENERATED_TIME_INVALID",
         "AFFILIATE_SETTLEMENT_STATUS_UPDATED_TIME_INVALID",
+        AFFILIATE_CONVERSION_PREVIEW_REQUIRED,
+        AFFILIATE_CONVERSION_FILE_CHANGED,
     ];
 
     const notFoundErrors = [
@@ -739,6 +741,153 @@ router.delete(
 // =====================================================
 // CONVERSION REPORT IMPORT
 // =====================================================
+
+// POST /reports/conversions/upload/preview
+router.post(
+    "/reports/conversions/upload/preview",
+    requireContributorPermission("affiliate.sync"),
+    uploadAffiliateReport,
+    async (req, res) => {
+        try {
+            const parserOptions = {};
+
+            if (req.body?.sheetName) {
+                parserOptions.sheetName = optionalText(
+                    req.body.sheetName,
+                    150,
+                    "INVALID_AFFILIATE_SHEET_NAME"
+                );
+            }
+
+            if (
+                req.body?.headerRowIndex !== undefined &&
+                req.body.headerRowIndex !== ""
+            ) {
+                const headerRowIndex = Number(req.body.headerRowIndex);
+
+                if (
+                    !Number.isSafeInteger(headerRowIndex) ||
+                    headerRowIndex < 0
+                ) {
+                    throw new Error("INVALID_AFFILIATE_HEADER_ROW");
+                }
+
+                parserOptions.headerRowIndex = headerRowIndex;
+            }
+
+            const parsed = parseAffiliateReportFile(
+                req.file,
+                parserOptions
+            );
+
+            const preview = reportService.previewConversionReport(
+                parsed.rows
+            );
+
+            return res.json({
+                success: true,
+                data: {
+                    ...preview,
+                    fileName: parsed.fileName,
+                    fileType: parsed.fileType,
+                    fileSize: parsed.fileSize,
+                    fileHash: parsed.fileHash,
+                    sheetName: parsed.sheetName,
+                    headerRowNumber: parsed.headerRowNumber,
+                    headers: parsed.headers,
+                    normalizedHeaders: parsed.normalizedHeaders
+                }
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+// POST /reports/conversions/upload/import
+router.post(
+    "/reports/conversions/upload/import",
+    requireContributorPermission("affiliate.sync"),
+    uploadAffiliateReport,
+    async (req, res) => {
+        try {
+            const expectedFileHash = String(
+                req.body?.expectedFileHash || ""
+            ).trim().toLowerCase();
+
+            if (!/^[a-f0-9]{64}$/.test(expectedFileHash)) {
+                throw new Error("AFFILIATE_CONVERSION_PREVIEW_REQUIRED");
+            }
+
+            const parserOptions = {};
+
+            if (req.body?.sheetName) {
+                parserOptions.sheetName = optionalText(
+                    req.body.sheetName,
+                    150,
+                    "INVALID_AFFILIATE_SHEET_NAME"
+                );
+            }
+
+            if (
+                req.body?.headerRowIndex !== undefined &&
+                req.body.headerRowIndex !== ""
+            ) {
+                const headerRowIndex = Number(req.body.headerRowIndex);
+
+                if (
+                    !Number.isSafeInteger(headerRowIndex) ||
+                    headerRowIndex < 0
+                ) {
+                    throw new Error("INVALID_AFFILIATE_HEADER_ROW");
+                }
+
+                parserOptions.headerRowIndex = headerRowIndex;
+            }
+
+            const parsed = parseAffiliateReportFile(
+                req.file,
+                parserOptions
+            );
+
+            if (
+                String(parsed.fileHash || "").toLowerCase() !==
+                expectedFileHash
+            ) {
+                throw new Error("AFFILIATE_CONVERSION_FILE_CHANGED");
+            }
+
+            const fileType = String(parsed.fileType || "").toLowerCase();
+
+            const syncType = fileType === "csv"
+                ? "csv_import"
+                : "excel_import";
+
+            const result = await reportService.importConversionReport(
+                parsed.rows,
+                {
+                    networkCode: "lazada",
+                    syncType,
+                    createdBy: req.user.id,
+                    audit: auditInfo(req)
+                }
+            );
+
+            return res.json({
+                ...result,
+                upload: {
+                    fileName: parsed.fileName,
+                    fileType: parsed.fileType,
+                    fileSize: parsed.fileSize,
+                    fileHash: parsed.fileHash,
+                    totalRows: parsed.totalRows
+                }
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
 
 router.post(
     "/reports/conversions/import",

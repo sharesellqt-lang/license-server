@@ -136,6 +136,59 @@ async function getOrderForAttribution(orderId, networkId) {
     return rows[0];
 }
 
+
+function previewConversionReport(rows) {
+    if (!Array.isArray(rows) || !rows.length) {
+        throw new Error("AFFILIATE_REPORT_EMPTY");
+    }
+
+    const rowErrors = [];
+    const previewRows = [];
+    let validRows = 0;
+
+    for (let index = 0; index < rows.length; index++) {
+        const sourceRow = rows[index];
+        const rowNumber = Number(sourceRow?.__rowNumber) || index + 1;
+
+        try {
+            const order = orderService.normalizeOrder(sourceRow);
+
+            validRows++;
+
+            if (previewRows.length < 10) {
+                previewRows.push({
+                    rowNumber,
+                    externalCheckoutId: order.externalCheckoutId,
+                    skuOrderId: order.skuOrderId,
+                    externalSubOrderId: order.externalSubOrderId,
+                    paymentAdviceId: order.paymentAdviceId,
+                    paymentBillPeriod: order.paymentBillPeriod,
+                    payout: order.payout,
+                    currency: order.currency,
+                    paymentStatus: order.paymentStatus,
+                    validity: order.validity,
+                    subId1: order.subId1
+                });
+            }
+        } catch (error) {
+            rowErrors.push({
+                rowNumber,
+                code: error.message || "AFFILIATE_IMPORT_ROW_FAILED"
+            });
+        }
+    }
+
+    return {
+        reportType: "conversions",
+        totalRows: rows.length,
+        validRows,
+        invalidRows: rowErrors.length,
+        previewRows,
+        rowErrors: rowErrors.slice(0, 100),
+        canImport: validRows > 0 && rowErrors.length === 0
+    };
+}
+
 async function importConversionReport(rows, options = {}) {
     if (!Array.isArray(rows) || !rows.length) {
         throw new Error("AFFILIATE_REPORT_EMPTY");
@@ -306,5 +359,6 @@ async function importConversionReport(rows, options = {}) {
 }
 
 module.exports = {
+    previewConversionReport,
     importConversionReport
 };
