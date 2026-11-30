@@ -24,6 +24,11 @@ function normalizeClickCode(value) {
     return code.toLowerCase();
 }
 
+function normalizeSubId(value) {
+    const result = String(value ?? "").trim();
+    return result && result !== "-" ? result : null;
+}
+
 async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
     orderId = positiveId(orderId);
     clickCode = normalizeClickCode(clickCode);
@@ -53,30 +58,26 @@ async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
 
         const order = orderRows[0];
 
-        // 2. Sub ID 1 phải trùng clickCode.
+        // 2. Sub ID 1 là khóa attribution chính.
         if (
             String(order.sub_id_1 || "").trim().toLowerCase() !== clickCode
         ) {
             throw new Error("AFFILIATE_SUB_ID_1_MISMATCH");
         }
 
-        // 3. Tìm và lock click tương ứng.
+        // 3. Tìm và khóa click, đồng thời xác định network.
+        // Không kiểm tra network active để hỗ trợ đơn hàng lịch sử.
         const [clickRows] = await conn.execute(
             `SELECT
                 c.*,
-                p.product_id AS external_product_id,
-                p.sku_id AS external_sku_id,
-                p.status AS product_status,
-                n.status AS network_status,
                 n.code AS network_code,
                 CASE
                     WHEN ? IS NULL THEN 0
+                    WHEN c.clicked_at IS NULL THEN 0
                     WHEN c.clicked_at <= ? THEN 1
                     ELSE 0
                 END AS click_time_valid
              FROM affiliate_clicks c
-             JOIN affiliate_products p
-                ON p.id = c.product_id
              JOIN affiliate_networks n
                 ON n.id = c.network_id
              WHERE c.click_code = ?
@@ -102,41 +103,73 @@ async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
             throw new Error("AFFILIATE_NETWORK_MISMATCH");
         }
 
-        if (
-            click.network_code !== "lazada" ||
-            click.network_status !== "active"
-        ) {
-            throw new Error("AFFILIATE_NETWORK_INACTIVE");
+        if (click.network_code !== "lazada") {
+            throw new Error("AFFILIATE_NETWORK_MISMATCH");
         }
 
-        // 5. Kiểm tra sản phẩm và SKU.
-        if (click.product_status !== "active") {
-            throw new Error("AFFILIATE_PRODUCT_INACTIVE");
-        }
+        // 5. Đối chiếu Sub ID 3 với user_id của click.
+        // Nếu có dữ liệu nhưng không khớp thì từ chối attribution.
+        const subId3 = normalizeSubId(order.sub_id_3);
 
         if (
-            order.product_external_id &&
-            String(order.product_external_id) !==
-                String(click.external_product_id)
+            subId3 &&
+            subId3 !== `u${click.user_id}`
         ) {
-            throw new Error("AFFILIATE_PRODUCT_MISMATCH");
+            throw new Error("AFFILIATE_SUB_ID_3_MISMATCH");
         }
+
+        // 6. Đối chiếu Sub ID 4 với product_id nội bộ của click.
+        const subId4 = normalizeSubId(order.sub_id_4);
 
         if (
-            order.sku_external_id &&
-            click.external_sku_id &&
-            String(order.sku_external_id) !==
-                String(click.external_sku_id)
+            subId4 &&
+            subId4 !== `p${click.product_id}`
         ) {
-            throw new Error("AFFILIATE_SKU_MISMATCH");
+            throw new Error("AFFILIATE_SUB_ID_4_MISMATCH");
         }
 
-        // 6. Click phải xảy ra trước hoặc tại thời điểm conversion.
+        // 7. Đối chiếu Product ID và SKU với sản phẩm đã lưu.
+        // Sản phẩm inactive vẫn được phép xác minh click lịch sử.
+        const [productRows] = await conn.execute(
+            `SELECT product_id, sku_id
+             FROM affiliate_products
+             WHERE id = ?
+               AND network_id = ?
+             LIMIT 1`,
+            [click.product_id, click.network_id]
+        );
+
+        // Nếu sản phẩm còn dữ liệu, kiểm tra Product ID và SKU.
+        // Nếu bản ghi sản phẩm không còn, vẫn giữ attribution
+        // dựa trên click đã lưu và các Sub ID hợp lệ.
+        if (productRows.length) {
+            const product = productRows[0];
+
+            if (
+                order.product_external_id &&
+                product.product_id &&
+                String(order.product_external_id) !==
+                    String(product.product_id)
+            ) {
+                throw new Error("AFFILIATE_PRODUCT_MISMATCH");
+            }
+
+            if (
+                order.sku_external_id &&
+                product.sku_id &&
+                String(order.sku_external_id) !==
+                    String(product.sku_id)
+            ) {
+                throw new Error("AFFILIATE_SKU_MISMATCH");
+            }
+        }
+
+        // 8. Click phải xảy ra trước hoặc tại thời điểm conversion.
         if (!click.click_time_valid) {
             throw new Error("AFFILIATE_CLICK_TIME_INVALID");
         }
 
-        // 7. Không cho phép đổi click đã được gán.
+        // 9. Không cho phép đổi click đã được gán.
         if (order.click_id) {
             if (String(order.click_id) !== String(click.id)) {
                 throw new Error("AFFILIATE_ORDER_ALREADY_ATTRIBUTED");
@@ -160,7 +193,7 @@ async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
             throw new Error("AFFILIATE_CLICK_NOT_ELIGIBLE");
         }
 
-        // 8. Cập nhật attribution.
+        // 10. Cập nhật attribution.
         await conn.execute(
             `UPDATE affiliate_orders
              SET click_id = ?,
@@ -177,7 +210,7 @@ async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
             [click.id]
         );
 
-        // 9. Ghi audit trong cùng transaction.
+        // 11. Ghi audit trong cùng transaction.
         await writeAudit(conn, {
             actorUserId,
             targetUserId: click.user_id,
@@ -192,6 +225,7 @@ async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
                 clickId: click.id,
                 clickCode: click.click_code,
                 userId: click.user_id,
+                productId: click.product_id,
                 attributionStatus: "verified",
                 source: actorUserId ? "admin" : "system"
             },

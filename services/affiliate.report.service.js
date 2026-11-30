@@ -5,17 +5,11 @@ const db = require("../db");
 
 const orderService = require("./affiliate.order.service");
 const attributionService = require("./affiliate.attribution.service");
-const commissionService = require("./affiliate.commission.service");
 
 const PENDING_ATTRIBUTION_ERRORS = [
     "AFFILIATE_SUB_ID_1_MISSING",
     "AFFILIATE_CLICK_NOT_FOUND",
     "AFFILIATE_CLICK_TIME_INVALID"
-];
-
-const PENDING_COMMISSION_ERRORS = [
-    "AFFILIATE_ORDER_NOT_ATTRIBUTED",
-    "AFFILIATE_COMMISSION_NOT_CONFIRMED"
 ];
 
 const ALLOWED_SYNC_TYPES = [
@@ -179,15 +173,9 @@ async function importConversionReport(rows, options = {}) {
         let attributionPending = 0;
         let attributionFailed = 0;
 
-        let commissionProcessed = 0;
-        let commissionPending = 0;
-        let commissionFailed = 0;
-
         const attributionErrors = [];
-        const commissionErrors = [];
 
         for (const orderId of orderIds) {
-            // 1. Xác minh attribution bằng Sub ID 1.
             try {
                 const order = await getOrderForAttribution(
                     orderId,
@@ -238,33 +226,12 @@ async function importConversionReport(rows, options = {}) {
                     attributionPending++;
                 } else {
                     attributionFailed++;
-                    attributionErrors.push({
-                        orderId,
-                        code
-                    });
                 }
 
-                // Không xét commission nếu attribution chưa verified.
-                continue;
-            }
-
-            // 2. Xử lý commission sau khi attribution verified.
-            try {
-                await commissionService.processOrderCommission(orderId);
-                commissionProcessed++;
-            } catch (error) {
-                const code = error.message ||
-                    "AFFILIATE_COMMISSION_PROCESS_FAILED";
-
-                if (PENDING_COMMISSION_ERRORS.includes(code)) {
-                    commissionPending++;
-                } else {
-                    commissionFailed++;
-                    commissionErrors.push({
-                        orderId,
-                        code
-                    });
-                }
+                attributionErrors.push({
+                    orderId,
+                    code
+                });
             }
         }
 
@@ -274,24 +241,14 @@ async function importConversionReport(rows, options = {}) {
 
         const errors = [
             ...importErrors,
-            ...attributionErrors,
-            ...commissionErrors
+            ...attributionErrors
         ];
 
-        const failedRows =
-            importFailed +
-            attributionFailed +
-            commissionFailed;
+        // Import thành công được tính độc lập với trạng thái attribution.
+        const successRows = imported + updated;
 
-        const successRows = Math.max(
-            0,
-            imported +
-            updated -
-            attributionPending -
-            attributionFailed -
-            commissionPending -
-            commissionFailed
-        );
+        const failedRows =
+            importFailed + attributionFailed;
 
         const syncStatus = failedRows > 0
             ? "partial"
@@ -322,9 +279,11 @@ async function importConversionReport(rows, options = {}) {
                 attributionVerified,
                 attributionPending,
                 attributionFailed,
-                commissionProcessed,
-                commissionPending,
-                commissionFailed
+
+                // Conversion Report không cấp Commission/Credits.
+                commissionProcessed: 0,
+                commissionPending: 0,
+                commissionFailed: 0
             },
             errors
         };

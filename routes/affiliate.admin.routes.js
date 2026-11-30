@@ -14,6 +14,7 @@ const attributionService = require("../services/affiliate.attribution.service");
 const productImportService = require("../services/affiliate.product-import.service");
 const carouselService = require("../services/affiliate.carousel.service");
 const applicationService = require("../services/affiliate.application.service");
+const settlementService = require("../services/affiliate.settlement.service");
 const {
   uploadAffiliateReport
 } = require("../middleware/affiliate.upload.middleware");
@@ -304,6 +305,25 @@ function sendError(res, error) {
         "APPLICATION_REJECTION_REASON_REQUIRED",
         "INVALID_SYNC_DATE",
         "INVALID_SYNC_DATE_RANGE",
+        "AFFILIATE_SETTLEMENT_REPORT_TYPE_REQUIRED",
+        "AFFILIATE_SETTLEMENT_REPORT_TYPE_INVALID",
+        "AFFILIATE_SETTLEMENT_HEADERS_INVALID",
+        "AFFILIATE_SETTLEMENT_IMPORT_DATA_REQUIRED",
+        "AFFILIATE_SETTLEMENT_IMPORT_TOO_MANY_ROWS",
+        "AFFILIATE_SETTLEMENT_ROW_INVALID",
+        "INVALID_AFFILIATE_HEADER_ROW",
+        "AFFILIATE_SETTLEMENT_HEADERS_INVALID",
+        "AFFILIATE_SETTLEMENT_IMPORT_DATA_REQUIRED",
+        "AFFILIATE_SETTLEMENT_IMPORT_TOO_MANY_ROWS",
+        "AFFILIATE_SETTLEMENT_FILE_HASH_INVALID",
+        "AFFILIATE_SETTLEMENT_PAYMENT_ADVICE_ID_REQUIRED",
+        "AFFILIATE_SETTLEMENT_APPROVED_COMMISSION_REQUIRED",
+        "AFFILIATE_SETTLEMENT_APPROVED_COMMISSION_INVALID",
+        "AFFILIATE_SETTLEMENT_FINAL_AMOUNT_REQUIRED",
+        "AFFILIATE_SETTLEMENT_FINAL_AMOUNT_INVALID",
+        "AFFILIATE_SETTLEMENT_CURRENCY_INVALID",
+        "AFFILIATE_SETTLEMENT_ADVICE_GENERATED_TIME_INVALID",
+        "AFFILIATE_SETTLEMENT_STATUS_UPDATED_TIME_INVALID",
     ];
 
     const notFoundErrors = [
@@ -336,6 +356,10 @@ function sendError(res, error) {
         "UNSUPPORTED_AFFILIATE_CURRENCY",
         "AFFILIATE_COMMISSION_EVENT_DUPLICATE",
         "AFFILIATE_APPLICATION_NOT_PENDING",
+        "AFFILIATE_SETTLEMENT_FILE_ALREADY_IMPORTED",
+        "AFFILIATE_SETTLEMENT_ROW_DUPLICATE",
+        "AFFILIATE_SETTLEMENT_FILE_ALREADY_IMPORTED",
+        "AFFILIATE_SETTLEMENT_REPORT_TYPE_AMBIGUOUS",
     ];
 
     const status = badRequestErrors.includes(code)
@@ -789,7 +813,7 @@ router.get(
 
             const dataType = optionalEnum(
                 req.query.dataType,
-                ["products", "conversions", "performance"],
+                ["products", "conversions", "performance", "settlements"],
                 "INVALID_SYNC_DATA_TYPE"
             );
 
@@ -1421,66 +1445,110 @@ router.delete(
 );
 
 router.post(
-  "/settlements/upload/preview",
-  requireContributorPermission("affiliate.sync"),
-  uploadAffiliateReport,
-  (req, res) => {
-    try {
-      const options = {};
+    "/settlements/upload/preview",
+    requireContributorPermission("affiliate.sync"),
+    uploadAffiliateReport,
+    async (req, res) => {
+        try {
+            const options = {};
 
-      if (req.body.sheetName) {
-        options.sheetName = req.body.sheetName;
-      }
+            if (req.body.sheetName) {
+                options.sheetName = req.body.sheetName;
+            }
 
-      if (
-        req.body.headerRowIndex !== undefined &&
-        req.body.headerRowIndex !== ""
-      ) {
-        const headerRowIndex = Number(req.body.headerRowIndex);
+            if (req.body.headerRowIndex !== undefined &&
+                req.body.headerRowIndex !== "") {
+                const headerRowIndex = Number(req.body.headerRowIndex);
 
-        if (
-          !Number.isInteger(headerRowIndex) ||
-          headerRowIndex < 0
-        ) {
-          return res.status(400).json({
-            success: false,
-            code: "AFFILIATE_INVALID_HEADER_ROW",
-            message: "headerRowIndex phải là số nguyên không âm."
-          });
+                if (!Number.isInteger(headerRowIndex) || headerRowIndex < 0) {
+                    throw new Error("INVALID_AFFILIATE_HEADER_ROW");
+                }
+
+                options.headerRowIndex = headerRowIndex;
+            }
+
+            const parsed = parseAffiliateReportFile(req.file, options);
+
+            const data = await settlementService.previewSettlementReport(
+                parsed,
+                {
+                    networkCode: req.body.networkCode || "lazada"
+                }
+            );
+
+            return res.json({
+                success: true,
+                message: "Đọc và kiểm tra báo cáo Settlement thành công.",
+                data
+            });
+        } catch (error) {
+            if (error.name === "AffiliateFileParserError") {
+                return res.status(400).json({
+                    success: false,
+                    code: error.code,
+                    message: error.message
+                });
+            }
+
+            return sendError(res, error);
         }
-
-        options.headerRowIndex = headerRowIndex;
-      }
-
-      const result = parseAffiliateReportFile(req.file, options);
-
-      return res.json({
-        success: true,
-        message: "Đọc file báo cáo thành công.",
-        data: {
-          fileName: result.fileName,
-          fileType: result.fileType,
-          fileSize: result.fileSize,
-          fileHash: result.fileHash,
-          sheetName: result.sheetName,
-          totalRows: result.totalRows,
-          headerRowNumber: result.headerRowNumber,
-          headers: result.headers,
-          normalizedHeaders: result.normalizedHeaders,
-          previewRows: result.rows.slice(0, 10)
-        }
-      });
-    } catch (error) {
-      const knownError = error.name === "AffiliateFileParserError";
-
-      return res.status(knownError ? 400 : 500).json({
-        success: false,
-        code: error.code || "AFFILIATE_FILE_PREVIEW_FAILED",
-        message: knownError
-          ? error.message
-          : "Không thể phân tích file báo cáo."
-      });
     }
-  }
 );
+
+// POST /settlements/upload/import
+router.post(
+    "/settlements/upload/import",
+    requireContributorPermission("affiliate.sync"),
+    uploadAffiliateReport,
+    async (req, res) => {
+        try {
+            const options = {};
+
+            if (req.body.sheetName) {
+                options.sheetName = req.body.sheetName;
+            }
+
+            if (req.body.headerRowIndex !== undefined &&
+                req.body.headerRowIndex !== "") {
+                const headerRowIndex = Number(req.body.headerRowIndex);
+
+                if (!Number.isInteger(headerRowIndex) || headerRowIndex < 0) {
+                    throw new Error("INVALID_AFFILIATE_HEADER_ROW");
+                }
+
+                options.headerRowIndex = headerRowIndex;
+            }
+
+            const parsed = parseAffiliateReportFile(req.file, options);
+
+            const result = await settlementService.importSettlementReport(
+                parsed,
+                {
+                    networkCode: req.body.networkCode || "lazada",
+                    createdBy: req.user.id,
+                    audit: auditInfo(req)
+                }
+            );
+
+            return res.json({
+                success: true,
+                message: result.status === "empty"
+                    ? "File hợp lệ nhưng không có dòng dữ liệu để nhập."
+                    : "Import báo cáo Settlement thành công.",
+                data: result
+            });
+        } catch (error) {
+            if (error.name === "AffiliateFileParserError") {
+                return res.status(400).json({
+                    success: false,
+                    code: error.code,
+                    message: error.message
+                });
+            }
+
+            return sendError(res, error);
+        }
+    }
+);
+
 module.exports = router;
