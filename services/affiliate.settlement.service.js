@@ -375,9 +375,9 @@ function getSyncType(fileType) {
     return fileType === "csv" ? "csv_import" : "excel_import";
 }
 
+
 async function importSettlementReport(parsed, options = {}) {
     const reportType = validateParsedFile(parsed);
-
     const conn = await db.getConnection();
 
     let importId = null;
@@ -421,7 +421,7 @@ async function importSettlementReport(parsed, options = {}) {
                 raw_headers,
                 created_by,
                 completed_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 network.id,
                 reportType,
@@ -452,7 +452,7 @@ async function importSettlementReport(parsed, options = {}) {
                 created_by,
                 started_at,
                 completed_at
-             ) VALUES (?, ?, 'settlements', 'running', ?, 0, 0, ?, NOW(), NULL)`,
+            ) VALUES (?, ?, 'settlements', 'running', ?, 0, 0, ?, NOW(), NULL)`,
             [
                 network.id,
                 getSyncType(parsed.fileType),
@@ -528,20 +528,42 @@ async function importSettlementReport(parsed, options = {}) {
         }
 
         const failedRows = errors.length;
-        const finalStatus = parsed.rows.length === 0
-    ? "empty"
-    : failedRows > 0
-        ? (importedRows > 0 ? "partial" : "failed")
-        : "success";
 
+        const finalStatus = parsed.rows.length === 0
+            ? "empty"
+            : failedRows > 0
+                ? (importedRows > 0 ? "partial" : "failed")
+                : "success";
+
+        // Cập nhật kết quả import vào bảng staging chính.
+        await conn.execute(
+            `UPDATE affiliate_settlement_imports
+             SET imported_rows = ?,
+                 skipped_rows = ?,
+                 failed_rows = ?,
+                 status = ?,
+                 error_message = ?,
+                 completed_at = NOW()
+             WHERE id = ?`,
+            [
+                importedRows,
+                skippedRows,
+                failedRows,
+                finalStatus,
+                failedRows ? JSON.stringify(errors.slice(0, 50)) : null,
+                importId
+            ]
+        );
+
+        // Cập nhật nhật ký đồng bộ.
         await conn.execute(
             `UPDATE affiliate_sync_logs
-            SET status = ?,
-                success_rows = ?,
-                failed_rows = ?,
-                error_message = ?,
-                completed_at = NOW()
-            WHERE id = ?`,
+             SET status = ?,
+                 success_rows = ?,
+                 failed_rows = ?,
+                 error_message = ?,
+                 completed_at = NOW()
+             WHERE id = ?`,
             [
                 finalStatus === "empty" ? "success" : finalStatus,
                 importedRows,
@@ -551,7 +573,7 @@ async function importSettlementReport(parsed, options = {}) {
             ]
         );
 
-         await conn.commit();
+        await conn.commit();
 
         return {
             success: true,
@@ -573,6 +595,7 @@ async function importSettlementReport(parsed, options = {}) {
         conn.release();
     }
 }
+
 
 module.exports = {
     detectReportType,
