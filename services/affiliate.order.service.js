@@ -116,7 +116,7 @@ function dateValue(value) {
     if (!raw || raw === "-" || raw === "—") return null;
 
     // YYYY-MM-DD hoặc YYYY-MM-DD HH:mm:ss
-    const localMatch = raw.match(
+   const localMatch = raw.match(
         /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/
     );
     if (localMatch) {
@@ -212,10 +212,10 @@ function normalizeOrder(row) {
         returnedTime: dateValue(pick(data, "Returned Time")),
 
         orderAmount: decimal(pick(data, "Order Amount")),
-        adjustment: decimal(pick(data, "Adjustment")) || "0",
+        adjustment: decimal(pick(data, "Adjustment")),
         currency: text(pick(data, "Currency"), 10) || "VND",
         commissionRate: decimal(pick(data, "Commission Rate")),
-        payout: decimal(pick(data, "Payout")) || "0",
+        payout: decimal(pick(data, "Payout")),
 
         validity: text(pick(data, "Validity"), 100),
         paymentStatus: text(pick(data, "Payment Status"), 80),
