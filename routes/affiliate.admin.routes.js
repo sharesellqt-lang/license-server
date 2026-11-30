@@ -14,6 +14,13 @@ const attributionService = require("../services/affiliate.attribution.service");
 const productImportService = require("../services/affiliate.product-import.service");
 const carouselService = require("../services/affiliate.carousel.service");
 const applicationService = require("../services/affiliate.application.service");
+const {
+  uploadAffiliateReport
+} = require("../middleware/affiliate.upload.middleware");
+
+const {
+  parseAffiliateReportFile
+} = require("../services/affiliate.file-parser.service");
 
 router.use(auth);
 
@@ -1413,4 +1420,67 @@ router.delete(
     }
 );
 
+router.post(
+  "/settlements/upload/preview",
+  requireContributorPermission("affiliate.sync"),
+  uploadAffiliateReport,
+  (req, res) => {
+    try {
+      const options = {};
+
+      if (req.body.sheetName) {
+        options.sheetName = req.body.sheetName;
+      }
+
+      if (
+        req.body.headerRowIndex !== undefined &&
+        req.body.headerRowIndex !== ""
+      ) {
+        const headerRowIndex = Number(req.body.headerRowIndex);
+
+        if (
+          !Number.isInteger(headerRowIndex) ||
+          headerRowIndex < 0
+        ) {
+          return res.status(400).json({
+            success: false,
+            code: "AFFILIATE_INVALID_HEADER_ROW",
+            message: "headerRowIndex phải là số nguyên không âm."
+          });
+        }
+
+        options.headerRowIndex = headerRowIndex;
+      }
+
+      const result = parseAffiliateReportFile(req.file, options);
+
+      return res.json({
+        success: true,
+        message: "Đọc file báo cáo thành công.",
+        data: {
+          fileName: result.fileName,
+          fileType: result.fileType,
+          fileSize: result.fileSize,
+          fileHash: result.fileHash,
+          sheetName: result.sheetName,
+          totalRows: result.totalRows,
+          headerRowNumber: result.headerRowNumber,
+          headers: result.headers,
+          normalizedHeaders: result.normalizedHeaders,
+          previewRows: result.rows.slice(0, 10)
+        }
+      });
+    } catch (error) {
+      const knownError = error.name === "AffiliateFileParserError";
+
+      return res.status(knownError ? 400 : 500).json({
+        success: false,
+        code: error.code || "AFFILIATE_FILE_PREVIEW_FAILED",
+        message: knownError
+          ? error.message
+          : "Không thể phân tích file báo cáo."
+      });
+    }
+  }
+);
 module.exports = router;
