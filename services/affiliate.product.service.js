@@ -207,13 +207,14 @@ async function getProducts(query = {}, options = {}) {
         const search = validText(query.search, 255, "INVALID_SEARCH");
         if (search) {
             conditions.push(`(
-                p.title LIKE ?
-                OR p.product_id LIKE ?
-                OR p.sku_id LIKE ?
-            )`);
+            p.title LIKE ?
+            OR p.product_id LIKE ?
+            OR p.sku_id LIKE ?
+            OR p.short_description LIKE ?
+        )`);
 
-            const keyword = `%${search}%`;
-            params.push(keyword, keyword, keyword);
+        const keyword = `%${search}%`;
+        params.push(keyword, keyword, keyword, keyword);
         }
     }
 
