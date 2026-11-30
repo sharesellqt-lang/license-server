@@ -163,7 +163,26 @@ function dateValue(value) {
         pad(date.getSeconds())
     );
 }
+function getConversionTimePrecision(value) {
+    const raw = String(value ?? "").trim();
 
+    if (!raw) return "unknown";
+
+    // Có giờ, phút hoặc giây.
+    if (
+        /^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}(?::\d{2})?/.test(raw) ||
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw)
+    ) {
+        return "datetime";
+    }
+
+    // Chỉ có ngày.
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+        return "date_only";
+    }
+
+    return "unknown";
+}
 function normalizeOrder(row) {
     const data = normalizeRow(row);
 
@@ -174,9 +193,12 @@ function normalizeOrder(row) {
     const productId = text(pick(data, "Product ID"), 100);
     const skuId = text(pick(data, "SKU"), 100);
 
-    const conversionTime = dateValue(
-        pick(data, "Conversion Time")
-    );
+    const conversionTimeRaw = pick(data, "Conversion Time");
+
+    const conversionTime = dateValue(conversionTimeRaw);
+
+    const conversionTimePrecision =
+        getConversionTimePrecision(conversionTimeRaw);
 
     if (!subOrderId && !skuOrderId && !checkoutId) {
         throw new Error("AFFILIATE_ORDER_IDENTIFIER_REQUIRED");
@@ -197,6 +219,7 @@ function normalizeOrder(row) {
         skuOrderId,
         externalSubOrderId: subOrderId || fallbackKey,
         fallbackKey,
+        conversionTimePrecision,
 
         productExternalId: productId,
         skuExternalId: skuId,

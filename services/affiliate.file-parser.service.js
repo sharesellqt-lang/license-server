@@ -30,11 +30,48 @@ function normalizeHeader(value) {
     .replace(/^_+|_+$/g, "");
 }
 
-function cleanCellValue(value) {
+function hasTimeFormat(format) {
+  const value = String(format || "");
+
+  // Excel có thể biểu diễn thời gian bằng [h], [m], [s].
+  if (/\[(?:h+|m+|s+)\]/i.test(value)) return true;
+
+  // Loại bỏ phần text literal và mã locale trước khi kiểm tra.
+  const normalized = value
+    .replace(/"[^"]*"/g, "")
+    .replace(/\\./g, "")
+    .replace(/\[[^\]]*\]/g, "");
+
+  return /h|s|am\/pm|a\/p/i.test(normalized);
+}
+
+function formatDateValue(value, includeTime) {
+  const pad = (number) => String(number).padStart(2, "0");
+
+  const date = [
+    value.getFullYear(),
+    pad(value.getMonth() + 1),
+    pad(value.getDate())
+  ].join("-");
+
+  if (!includeTime) return date;
+
+  return `${date} ${pad(value.getHours())}:${pad(value.getMinutes())}:${pad(value.getSeconds())}`;
+}
+
+function cleanCellValue(value, cell = null) {
   if (value == null) return "";
 
-  if (value instanceof Date) {
-    return value.toISOString();
+  // Ưu tiên giá trị Date gốc của Excel, tránh chuyển sang UTC bằng toISOString().
+  const dateValue = cell?.t === "d" && cell.v instanceof Date
+    ? cell.v
+    : value;
+
+  if (dateValue instanceof Date) {
+    return formatDateValue(
+      dateValue,
+      hasTimeFormat(cell?.z)
+    );
   }
 
   return String(value).trim();
@@ -185,7 +222,7 @@ function getWorksheetRange(worksheet) {
   return range;
 }
 
-function buildRows(matrix, options = {}) {
+function buildRows(matrix, options = {}, worksheet = null, range = null) {
   const requestedHeaderRow = options.headerRowIndex;
 
   let headerIndex = Number.isInteger(requestedHeaderRow)
@@ -256,11 +293,19 @@ function buildRows(matrix, options = {}) {
       __rowNumber: index + 1
     };
 
-    for (const header of headers) {
-      row[header.original] = cleanCellValue(
-        sourceRow[header.index]
-      );
-    }
+   for (const header of headers) {
+  const cellAddress = XLSX.utils.encode_cell({
+    r: (range?.s.r || 0) + index,
+    c: (range?.s.c || 0) + header.index
+  });
+
+  const cell = worksheet?.[cellAddress] || null;
+
+  row[header.original] = cleanCellValue(
+    sourceRow[header.index],
+    cell
+  );
+}
 
     rows.push(row);
 
@@ -331,7 +376,12 @@ const matrix = XLSX.utils.sheet_to_json(selected.worksheet, {
     blankrows: true
 });
 
-  const parsed = buildRows(matrix, options);
+  const parsed = buildRows(
+  matrix,
+  options,
+  selected.worksheet,
+  range
+);
 
   return {
     fileName: path.basename(file.originalname || "report"),

@@ -9,7 +9,8 @@ const attributionService = require("./affiliate.attribution.service");
 const PENDING_ATTRIBUTION_ERRORS = [
     "AFFILIATE_SUB_ID_1_MISSING",
     "AFFILIATE_CLICK_NOT_FOUND",
-    "AFFILIATE_CLICK_TIME_INVALID"
+    "AFFILIATE_CLICK_TIME_INVALID",
+    "AFFILIATE_CLICK_TIME_AMBIGUOUS"
 ];
 
 const ALLOWED_SYNC_TYPES = [
