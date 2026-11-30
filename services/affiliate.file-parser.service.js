@@ -324,12 +324,12 @@ function parseAffiliateReportFile(file, options = {}) {
     );
   }
 
-  const matrix = XLSX.utils.sheet_to_json(selected.worksheet, {
+const matrix = XLSX.utils.sheet_to_json(selected.worksheet, {
     header: 1,
     defval: "",
     raw: false,
-    blankrows: false
-  });
+    blankrows: true
+});
 
   const parsed = buildRows(matrix, options);
 
