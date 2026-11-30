@@ -3,7 +3,7 @@
 
 const crypto = require("crypto");
 const db = require("../db");
-
+const telegramService = require("./marketplace.telegram.service");
 const PRODUCT_TYPES = [
     "template", "software", "utility", "design_resource",
     "digital_document", "course", "digital_service", "other"
@@ -314,11 +314,11 @@ async function createOrder(buyerUserId, data = {}) {
 
         // Lock buyer row.
         const [buyerRows] = await conn.execute(
-            `SELECT id
-             FROM users
-             WHERE id = ?
-             LIMIT 1
-             FOR UPDATE`,
+            `SELECT id, email
+            FROM users
+            WHERE id = ?
+            LIMIT 1
+            FOR UPDATE`,
             [buyerUserId]
         );
 
@@ -499,10 +499,32 @@ async function createOrder(buyerUserId, data = {}) {
             [orderId]
         );
 
-        await conn.commit();
-        committed = true;
+            await conn.commit();
+            committed = true;
 
-        return {
+            // Gửi thông báo Telegram sau khi transaction đã commit.
+            // Lỗi Telegram không được ảnh hưởng đến kết quả đặt hàng.
+            telegramService.notifyOrderCreated({
+                ...createdOrders[0],
+                buyer_user_id: buyerUserId,
+                buyer_email: buyerRows[0].email,
+                items: orderItems.map(item => ({
+                    productId: item.id,
+                    productTitle: item.title,
+                    sellerName: item.seller_name,
+                    quantity: 1,
+                    unitPrice: item.unitPrice,
+                    lineTotal: item.lineTotal,
+                    currency: item.currency
+                }))
+            }).catch(error => {
+                console.error(
+                    "[MARKETPLACE TELEGRAM] Không gửi được thông báo đơn hàng:",
+                    error.message
+                );
+            });
+
+            return {
             ...createdOrders[0],
             items: orderItems.map(item => ({
                 productId: item.id,
