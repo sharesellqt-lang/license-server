@@ -29,6 +29,29 @@ function normalizeSubId(value) {
     return result && result !== "-" ? result : null;
 }
 
+function normalizeSkuForMatch(value) {
+    const sku = String(value ?? "").trim().toLowerCase();
+
+    if (!sku || sku === "-") return null;
+
+    return sku;
+}
+
+function isSkuMatch(orderSku, registeredSku) {
+    const externalSku = normalizeSkuForMatch(orderSku);
+    const internalSku = normalizeSkuForMatch(registeredSku);
+
+    if (!externalSku || !internalSku) return true;
+
+    if (externalSku === internalSku) return true;
+
+    // Lazada có thể ghép Product ID và SKU biến thể:
+    // 3265921476_VNAMZ-15767256514
+    // SKU nội bộ: 15767256514
+    const suffix = externalSku.split("-").pop();
+
+    return suffix === internalSku;
+}
 async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
     orderId = positiveId(orderId);
     clickCode = normalizeClickCode(clickCode);
@@ -154,11 +177,11 @@ async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
                 throw new Error("AFFILIATE_PRODUCT_MISMATCH");
             }
 
-            if (
-                order.sku_external_id &&
-                product.sku_id &&
-                String(order.sku_external_id) !==
-                    String(product.sku_id)
+           if (
+                !isSkuMatch(
+                    order.sku_external_id,
+                    product.sku_id
+                )
             ) {
                 throw new Error("AFFILIATE_SKU_MISMATCH");
             }
