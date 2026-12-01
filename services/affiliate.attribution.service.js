@@ -41,7 +41,7 @@ function isSkuMatch(orderSku, registeredSku) {
     const externalSku = normalizeSkuForMatch(orderSku);
     const internalSku = normalizeSkuForMatch(registeredSku);
 
-    if (!externalSku || !internalSku) return true;
+    if (!externalSku || !internalSku) return null;
     if (externalSku === internalSku) return true;
 
     const suffix = externalSku.split("-").pop();
@@ -73,7 +73,6 @@ function getConversionTimePrecision(order) {
         return metadata;
     }
 
-    // Hỗ trợ các bản ghi cũ chưa có metadata.
     for (const [key, value] of Object.entries(rawData)) {
         const normalizedKey = String(key)
             .normalize("NFD")
@@ -113,7 +112,6 @@ function normalizeDatePart(value) {
     }
 
     const result = String(value).trim().replace("T", " ");
-
     const match = result.match(/^(\d{4}-\d{2}-\d{2})/);
 
     return match ? match[1] : null;
@@ -133,7 +131,7 @@ function normalizeDateTime(value) {
     const result = String(value).trim().replace("T", " ");
 
     const match = result.match(
-        /^(\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}(?::\d{2})?)/
+        /^(\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}(?::\d{2})?)$/
     );
 
     if (!match) return null;
@@ -145,8 +143,12 @@ function normalizeDateTime(value) {
 }
 
 function validateClickTime(order, click) {
-    if (!order.conversion_time || !click.clicked_at) {
-        throw new Error("AFFILIATE_CLICK_TIME_INVALID");
+    if (!order.conversion_time) {
+        throw new Error("AFFILIATE_CONVERSION_TIME_MISSING");
+    }
+
+    if (!click.clicked_at) {
+        throw new Error("AFFILIATE_CLICK_TIME_MISSING");
     }
 
     const precision = getConversionTimePrecision(order);
@@ -165,8 +167,6 @@ function validateClickTime(order, click) {
             throw new Error("AFFILIATE_CLICK_TIME_INVALID");
         }
 
-        // Cùng ngày nhưng Conversion Report không có giờ.
-        // Không đủ dữ liệu để chứng minh Click xảy ra trước Conversion.
         throw new Error("AFFILIATE_CLICK_TIME_AMBIGUOUS");
     }
 
@@ -197,7 +197,7 @@ async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
     try {
         await conn.beginTransaction();
 
-        // 1. Lock đơn hàng để tránh attribution đồng thời.
+        // 1. Lock đơn hàng.
         const [orderRows] = await conn.execute(
             `SELECT *
              FROM affiliate_orders
@@ -213,14 +213,14 @@ async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
 
         const order = orderRows[0];
 
-        // 2. Sub ID 1 là khóa attribution chính.
+        // 2. Sub ID 1 là khóa Attribution chính.
         if (
             String(order.sub_id_1 || "").trim().toLowerCase() !== clickCode
         ) {
             throw new Error("AFFILIATE_SUB_ID_1_MISMATCH");
         }
 
-        // 3. Tìm và khóa click.
+        // 3. Tìm và khóa Click.
         const [clickRows] = await conn.execute(
             `SELECT
                 c.*,
@@ -240,67 +240,87 @@ async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
 
         const click = clickRows[0];
 
-        // 4. Kiểm tra network.
+        // 4. Xác minh Network.
         if (
-            String(order.network_id) !== String(click.network_id)
+            String(order.network_id) !== String(click.network_id) ||
+            click.network_code !== "lazada"
         ) {
             throw new Error("AFFILIATE_NETWORK_MISMATCH");
         }
 
-        if (click.network_code !== "lazada") {
-            throw new Error("AFFILIATE_NETWORK_MISMATCH");
-        }
-
-        // 5. Đối chiếu Sub ID 3 với user_id.
+        // 5. Sub ID 3 nếu được cung cấp phải khớp User.
         const subId3 = normalizeSubId(order.sub_id_3);
+        const subId3Status = subId3 ? "matched" : "not_provided";
 
         if (subId3 && subId3 !== `u${click.user_id}`) {
             throw new Error("AFFILIATE_SUB_ID_3_MISMATCH");
         }
 
-        // 6. Đối chiếu Sub ID 4 với product_id.
+        // 6. Sub ID 4 nếu được cung cấp phải khớp Product nội bộ.
         const subId4 = normalizeSubId(order.sub_id_4);
+        const subId4Status = subId4 ? "matched" : "not_provided";
 
         if (subId4 && subId4 !== `p${click.product_id}`) {
             throw new Error("AFFILIATE_SUB_ID_4_MISMATCH");
         }
 
-        // 7. Đối chiếu Product ID và SKU.
+        // 7. Bắt buộc tìm được Product đã đăng ký.
         const [productRows] = await conn.execute(
-            `SELECT product_id, sku_id
+            `SELECT
+                id,
+                network_id,
+                product_id,
+                sku_id,
+                status
              FROM affiliate_products
              WHERE id = ?
                AND network_id = ?
-             LIMIT 1`,
+             LIMIT 1
+             FOR UPDATE`,
             [click.product_id, click.network_id]
         );
 
-        if (productRows.length) {
-            const product = productRows[0];
-
-            if (
-                order.product_external_id &&
-                product.product_id &&
-                String(order.product_external_id) !==
-                    String(product.product_id)
-            ) {
-                throw new Error("AFFILIATE_PRODUCT_MISMATCH");
-            }
-
-            if (
-                !isSkuMatch(
-                    order.sku_external_id,
-                    product.sku_id
-                )
-            ) {
-                throw new Error("AFFILIATE_SKU_MISMATCH");
-            }
+        if (!productRows.length) {
+            throw new Error("AFFILIATE_PRODUCT_NOT_FOUND");
         }
 
-        // 8. Kiểm tra thời gian theo độ chính xác Conversion Time.
+        const product = productRows[0];
+
+        // 8. Conversion Report phải có Product ID để đối chiếu.
+        const orderProductId = normalizeSubId(
+            order.product_external_id
+        );
+
+        const registeredProductId = normalizeSubId(
+            product.product_id
+        );
+
+        if (!orderProductId || !registeredProductId) {
+            throw new Error("AFFILIATE_ORDER_PRODUCT_ID_MISSING");
+        }
+
+        if (orderProductId !== registeredProductId) {
+            throw new Error("AFFILIATE_PRODUCT_MISMATCH");
+        }
+
+        // 9. SKU: phân biệt matched, mismatch và not_provided.
+        const skuMatch = isSkuMatch(
+            order.sku_external_id,
+            product.sku_id
+        );
+
+        if (skuMatch === false) {
+            throw new Error("AFFILIATE_SKU_MISMATCH");
+        }
+
+        const skuStatus = skuMatch === true
+            ? "matched"
+            : "not_provided";
+
+        // 10. Xác minh thời gian Click.
         validateClickTime(order, click);
 
-        // 9. Không cho phép đổi click đã được gán.
+        // 11. Không cho phép đổi Click đã được gán.
         if (order.click_id) {
             if (String(order.click_id) !== String(click.id)) {
                 throw new Error("AFFILIATE_ORDER_ALREADY_ATTRIBUTED");
@@ -314,8 +334,20 @@ async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
                     alreadyVerified: true,
                     orderId: String(order.id),
                     clickId: String(click.id),
+                    clickCode: click.click_code,
                     userId: String(click.user_id),
-                    attributionStatus: "verified"
+                    productId: String(click.product_id),
+                    attributionStatus: "verified",
+                    verification: {
+                        network: "matched",
+                        clickCode: "matched",
+                        user: "matched",
+                        subId3: subId3Status,
+                        product: "matched",
+                        subId4: subId4Status,
+                        sku: skuStatus,
+                        clickTime: "matched"
+                    }
                 };
             }
         }
@@ -324,7 +356,20 @@ async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
             throw new Error("AFFILIATE_CLICK_NOT_ELIGIBLE");
         }
 
-        // 10. Cập nhật attribution.
+        const verification = {
+            network: "matched",
+            clickCode: "matched",
+            user: "matched",
+            subId3: subId3Status,
+            product: "matched",
+            subId4: subId4Status,
+            sku: skuStatus,
+            clickTime: "matched"
+        };
+
+        // 12. Chỉ cập nhật trạng thái của đơn hàng.
+        // Không thay đổi attribution_status của Click:
+        // một Click có thể phát sinh nhiều đơn hàng.
         await conn.execute(
             `UPDATE affiliate_orders
              SET click_id = ?,
@@ -334,14 +379,7 @@ async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
             [click.id, order.id]
         );
 
-        await conn.execute(
-            `UPDATE affiliate_clicks
-             SET attribution_status = 'verified'
-             WHERE id = ?`,
-            [click.id]
-        );
-
-        // 11. Audit trong cùng transaction.
+        // 13. Audit trong cùng transaction.
         await writeAudit(conn, {
             actorUserId,
             targetUserId: click.user_id,
@@ -357,6 +395,9 @@ async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
                 clickCode: click.click_code,
                 userId: click.user_id,
                 productId: click.product_id,
+                productExternalId: product.product_id,
+                skuExternalId: order.sku_external_id || null,
+                verification,
                 attributionStatus: "verified",
                 source: actorUserId ? "admin" : "system"
             },
@@ -371,11 +412,19 @@ async function matchOrderToClick(orderId, clickCode, actorUserId, audit = {}) {
             alreadyVerified: false,
             orderId: String(order.id),
             clickId: String(click.id),
+            clickCode: click.click_code,
             userId: String(click.user_id),
-            attributionStatus: "verified"
+            productId: String(click.product_id),
+            attributionStatus: "verified",
+            verification
         };
     } catch (error) {
-        await conn.rollback();
+        try {
+            await conn.rollback();
+        } catch (rollbackError) {
+            error.rollbackError = rollbackError.message;
+        }
+
         throw error;
     } finally {
         conn.release();

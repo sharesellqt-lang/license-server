@@ -232,148 +232,135 @@ function optionalText(value, maxLength, error) {
     return result;
 }
 
-
-
 function sendError(res, error) {
     const code = error.message || "AFFILIATE_OPERATION_FAILED";
+const badRequestErrors = [
+    "INVALID_AFFILIATE_NETWORK_ID",
+    "INVALID_AFFILIATE_PRODUCT_ID",
+    "INVALID_AFFILIATE_CATEGORY_ID",
+    "INVALID_AFFILIATE_ORDER_ID",
+    "INVALID_AFFILIATE_CLICK_CODE",
+    "INVALID_ACTOR_USER_ID",
+    "INVALID_AFFILIATE_SYNC_TYPE",
+    "INVALID_PAGINATION_PAGE",
+    "INVALID_PAGINATION_LIMIT",
+    "INVALID_SYNC_STATUS",
+    "INVALID_SYNC_DATA_TYPE",
+    "INVALID_ORDER_ATTRIBUTION_STATUS",
+    "INVALID_ORDER_PAYMENT_STATUS",
+    "INVALID_ORDER_STATUS",
+    "INVALID_COMMISSION_EVENT_TYPE",
+    "INVALID_COMMISSION_STATUS",
+    "INVALID_COMMISSION_ORDER_ID",
+    "INVALID_SEARCH_KEYWORD",
+    "AFFILIATE_REPORT_EMPTY",
+    "AFFILIATE_NETWORK_REQUIRED",
+    "AFFILIATE_IMPORT_DATA_REQUIRED",
+    "AFFILIATE_IMPORT_TOO_MANY_ROWS",
+    "AFFILIATE_IMPORT_DUPLICATE_ROW",
+    "AFFILIATE_ORDER_IDENTIFIER_REQUIRED",
+    "INVALID_PRODUCT_TITLE",
+    "INVALID_PRODUCT_PRICE",
+    "INVALID_PRODUCT_CURRENCY",
+    "INVALID_PRODUCT_URL",
+    "INVALID_PRODUCT_STATUS",
+    "INVALID_PRODUCT_SOURCE_TYPE",
+    "INVALID_PRODUCT_TEXT_LENGTH",
+    "INVALID_PRODUCT_IMPORT_ROW",
+    "INVALID_PRODUCT_IMAGE_URL",
+    "INVALID_AFFILIATE_LINK",
+    "INVALID_FINAL_URL",
+    "INVALID_EXTERNAL_PRODUCT_ID",
+    "INVALID_EXTERNAL_SKU_ID",
+    "INVALID_CATEGORY_ID",
+    "INVALID_NETWORK_ID",
+    "AFFILIATE_SUB_ID_1_MISSING",
+    "AFFILIATE_CLICK_TIME_MISSING",
+    "AFFILIATE_CLICK_TIME_AMBIGUOUS",
+    "AFFILIATE_CONVERSION_TIME_MISSING",
+    "AFFILIATE_ORDER_PRODUCT_ID_MISSING",
+    "INVALID_AFFILIATE_PAYOUT",
+    "INVALID_AFFILIATE_PAYOUT_PRECISION",
+    "INVALID_AFFILIATE_COMMISSION_TOTAL",
+    "AFFILIATE_CATEGORY_INACTIVE",
+    "AFFILIATE_CATEGORY_AMBIGUOUS",
+    "INVALID_APPLICATION_STATUS",
+    "INVALID_APPLICATION_SEARCH",
+    "INVALID_APPLICATION_ID",
+    "INVALID_USER_ID",
+    "INVALID_APPLICATION_ADMIN_NOTE",
+    "APPLICATION_REJECTION_REASON_REQUIRED",
+    "INVALID_SYNC_DATE",
+    "INVALID_SYNC_DATE_RANGE",
+    "AFFILIATE_SETTLEMENT_REPORT_TYPE_REQUIRED",
+    "AFFILIATE_SETTLEMENT_REPORT_TYPE_INVALID",
+    "AFFILIATE_SETTLEMENT_HEADERS_INVALID",
+    "AFFILIATE_SETTLEMENT_IMPORT_DATA_REQUIRED",
+    "AFFILIATE_SETTLEMENT_IMPORT_TOO_MANY_ROWS",
+    "AFFILIATE_SETTLEMENT_ROW_INVALID",
+    "INVALID_AFFILIATE_HEADER_ROW",
+    "AFFILIATE_SETTLEMENT_FILE_HASH_INVALID",
+    "AFFILIATE_SETTLEMENT_PAYMENT_ADVICE_ID_REQUIRED",
+    "AFFILIATE_SETTLEMENT_APPROVED_COMMISSION_REQUIRED",
+    "AFFILIATE_SETTLEMENT_APPROVED_COMMISSION_INVALID",
+    "AFFILIATE_SETTLEMENT_FINAL_AMOUNT_REQUIRED",
+    "AFFILIATE_SETTLEMENT_FINAL_AMOUNT_INVALID",
+    "AFFILIATE_SETTLEMENT_CURRENCY_INVALID",
+    "AFFILIATE_SETTLEMENT_ADVICE_GENERATED_TIME_INVALID",
+    "AFFILIATE_SETTLEMENT_STATUS_UPDATED_TIME_INVALID",
+    "AFFILIATE_CONVERSION_PREVIEW_REQUIRED",
+    "AFFILIATE_CONVERSION_FILE_CHANGED",
+    "INVALID_AFFILIATE_SETTLEMENT_ID",
+    "INVALID_AFFILIATE_SETTLEMENT_STATUS"
+];
 
-    const badRequestErrors = [
-        "INVALID_AFFILIATE_NETWORK_ID",
-        "INVALID_AFFILIATE_PRODUCT_ID",
-        "INVALID_AFFILIATE_CATEGORY_ID",
-        "INVALID_AFFILIATE_ORDER_ID",
-        "INVALID_AFFILIATE_CLICK_CODE",
-        "INVALID_ACTOR_USER_ID",
-        "INVALID_AFFILIATE_SYNC_TYPE",
-        "INVALID_PAGINATION_PAGE",
-        "INVALID_PAGINATION_LIMIT",
-        "INVALID_SYNC_STATUS",
-        "INVALID_SYNC_DATA_TYPE",
-        "INVALID_ORDER_ATTRIBUTION_STATUS",
-        "INVALID_ORDER_PAYMENT_STATUS",
-        "INVALID_ORDER_STATUS",
-        "INVALID_COMMISSION_EVENT_TYPE",
-        "INVALID_COMMISSION_STATUS",
-        "INVALID_COMMISSION_ORDER_ID",
-        "INVALID_SEARCH_KEYWORD",
-        "AFFILIATE_REPORT_EMPTY",
-        "AFFILIATE_NETWORK_REQUIRED",
-        "AFFILIATE_IMPORT_DATA_REQUIRED",
-        "AFFILIATE_IMPORT_TOO_MANY_ROWS",
-        "AFFILIATE_IMPORT_DUPLICATE_ROW",
-        "AFFILIATE_ORDER_IDENTIFIER_REQUIRED",
-        "INVALID_PRODUCT_TITLE",
-        "INVALID_PRODUCT_PRICE",
-        "INVALID_PRODUCT_CURRENCY",
-        "INVALID_PRODUCT_URL",
-        "INVALID_PRODUCT_STATUS",
-        "INVALID_PRODUCT_SOURCE_TYPE",
-        "INVALID_PRODUCT_TEXT_LENGTH",
-        "INVALID_PRODUCT_IMPORT_ROW",
-        "INVALID_PRODUCT_IMAGE_URL",
-        "INVALID_AFFILIATE_LINK",
-        "INVALID_FINAL_URL",
-        "INVALID_EXTERNAL_PRODUCT_ID",
-        "INVALID_EXTERNAL_SKU_ID",
-        "INVALID_PRODUCT_IMPORT_ROW",
-        "INVALID_CATEGORY_ID",
-        "INVALID_AFFILIATE_SYNC_TYPE",
-        "AFFILIATE_PRODUCT_DELETE_IDS_REQUIRED",
-        "AFFILIATE_PRODUCT_DELETE_TOO_MANY",
-        "INVALID_CAROUSEL_ID",
-        "INVALID_CAROUSEL_NAME",
-        "INVALID_CAROUSEL_SLUG",
-        "INVALID_CAROUSEL_DESCRIPTION",
-        "INVALID_CAROUSEL_DISPLAY_MODE",
-        "INVALID_CAROUSEL_SORT_MODE",
-        "INVALID_CAROUSEL_PRODUCT_LIMIT",
-        "INVALID_MANUAL_PRODUCT_IDS",
-        "INVALID_MANUAL_PRODUCT_ID",
-        "INVALID_CATEGORY_ID",
-        "INVALID_NETWORK_ID",
-        "AFFILIATE_SUB_ID_1_MISSING",
-        "INVALID_AFFILIATE_PAYOUT",
-        "INVALID_AFFILIATE_PAYOUT_PRECISION",
-        "INVALID_AFFILIATE_COMMISSION_TOTAL",
-        "AFFILIATE_CATEGORY_INACTIVE",
-        "AFFILIATE_CATEGORY_AMBIGUOUS",
-        "INVALID_APPLICATION_STATUS",
-        "INVALID_APPLICATION_SEARCH",
-        "INVALID_APPLICATION_ID",
-        "INVALID_USER_ID",
-        "INVALID_APPLICATION_ADMIN_NOTE",
-        "APPLICATION_REJECTION_REASON_REQUIRED",
-        "INVALID_SYNC_DATE",
-        "INVALID_SYNC_DATE_RANGE",
-        "AFFILIATE_SETTLEMENT_REPORT_TYPE_REQUIRED",
-        "AFFILIATE_SETTLEMENT_REPORT_TYPE_INVALID",
-        "AFFILIATE_SETTLEMENT_HEADERS_INVALID",
-        "AFFILIATE_SETTLEMENT_IMPORT_DATA_REQUIRED",
-        "AFFILIATE_SETTLEMENT_IMPORT_TOO_MANY_ROWS",
-        "AFFILIATE_SETTLEMENT_ROW_INVALID",
-        "INVALID_AFFILIATE_HEADER_ROW",
-        "AFFILIATE_SETTLEMENT_HEADERS_INVALID",
-        "AFFILIATE_SETTLEMENT_IMPORT_DATA_REQUIRED",
-        "AFFILIATE_SETTLEMENT_IMPORT_TOO_MANY_ROWS",
-        "AFFILIATE_SETTLEMENT_FILE_HASH_INVALID",
-        "AFFILIATE_SETTLEMENT_PAYMENT_ADVICE_ID_REQUIRED",
-        "AFFILIATE_SETTLEMENT_APPROVED_COMMISSION_REQUIRED",
-        "AFFILIATE_SETTLEMENT_APPROVED_COMMISSION_INVALID",
-        "AFFILIATE_SETTLEMENT_FINAL_AMOUNT_REQUIRED",
-        "AFFILIATE_SETTLEMENT_FINAL_AMOUNT_INVALID",
-        "AFFILIATE_SETTLEMENT_CURRENCY_INVALID",
-        "AFFILIATE_SETTLEMENT_ADVICE_GENERATED_TIME_INVALID",
-        "AFFILIATE_SETTLEMENT_STATUS_UPDATED_TIME_INVALID",
-        "AFFILIATE_CONVERSION_PREVIEW_REQUIRED",
-        "AFFILIATE_CONVERSION_FILE_CHANGED",
-        "INVALID_AFFILIATE_SETTLEMENT_ID",
-        "INVALID_AFFILIATE_SETTLEMENT_STATUS",
-    ];
+const notFoundErrors = [
+    "AFFILIATE_NETWORK_NOT_FOUND",
+    "AFFILIATE_PRODUCT_NOT_FOUND",
+    "AFFILIATE_CATEGORY_NOT_FOUND",
+    "AFFILIATE_ORDER_NOT_FOUND",
+    "AFFILIATE_CLICK_NOT_FOUND",
+    "CAROUSEL_NOT_FOUND",
+    "CATEGORY_NOT_FOUND",
+    "NETWORK_NOT_FOUND",
+    "CAROUSEL_PRODUCT_NOT_FOUND",
+    "AFFILIATE_APPLICATION_NOT_FOUND",
+    "AFFILIATE_SETTLEMENT_NOT_FOUND"
+];
 
-    const notFoundErrors = [
-        "AFFILIATE_NETWORK_NOT_FOUND",
-        "AFFILIATE_PRODUCT_NOT_FOUND",
-        "AFFILIATE_CATEGORY_NOT_FOUND",
-        "AFFILIATE_ORDER_NOT_FOUND",
-        "AFFILIATE_CLICK_NOT_FOUND",
-        "CAROUSEL_NOT_FOUND",
-        "CATEGORY_NOT_FOUND",
-        "NETWORK_NOT_FOUND",
-        "CAROUSEL_PRODUCT_NOT_FOUND",
-        "AFFILIATE_APPLICATION_NOT_FOUND",
-        "AFFILIATE_SETTLEMENT_NOT_FOUND",
-    ];
+const conflictErrors = [
+    "AFFILIATE_PRODUCT_ALREADY_EXISTS",
+    "AFFILIATE_PRODUCT_HAS_CLICKS",
+    "AFFILIATE_PRODUCT_HAS_ORDERS",
+    "CAROUSEL_SLUG_EXISTS",
+    "AFFILIATE_SUB_ID_1_MISMATCH",
+    "AFFILIATE_SUB_ID_3_MISMATCH",
+    "AFFILIATE_SUB_ID_4_MISMATCH",
+    "AFFILIATE_NETWORK_MISMATCH",
+    "AFFILIATE_PRODUCT_MISMATCH",
+    "AFFILIATE_SKU_MISMATCH",
+    "AFFILIATE_CLICK_TIME_INVALID",
+    "AFFILIATE_ORDER_ALREADY_ATTRIBUTED",
+    "AFFILIATE_CLICK_NOT_ELIGIBLE",
+    "AFFILIATE_ATTRIBUTION_NOT_VERIFIED",
+    "AFFILIATE_COMMISSION_NOT_CONFIRMED",
+    "UNSUPPORTED_AFFILIATE_CURRENCY",
+    "AFFILIATE_COMMISSION_EVENT_DUPLICATE",
+    "AFFILIATE_APPLICATION_NOT_PENDING",
+    "AFFILIATE_SETTLEMENT_FILE_ALREADY_IMPORTED",
+    "AFFILIATE_SETTLEMENT_ROW_DUPLICATE",
+    "AFFILIATE_SETTLEMENT_REPORT_TYPE_AMBIGUOUS"
+];
 
-    const conflictErrors = [
-        "AFFILIATE_PRODUCT_ALREADY_EXISTS",
-        "AFFILIATE_PRODUCT_HAS_CLICKS",
-        "AFFILIATE_PRODUCT_HAS_ORDERS",
-        "CAROUSEL_SLUG_EXISTS",
-        "AFFILIATE_SUB_ID_1_MISMATCH",
-        "AFFILIATE_NETWORK_MISMATCH",
-        "AFFILIATE_PRODUCT_MISMATCH",
-        "AFFILIATE_SKU_MISMATCH",
-        "AFFILIATE_CLICK_TIME_INVALID",
-        "AFFILIATE_ORDER_ALREADY_ATTRIBUTED",
-        "AFFILIATE_CLICK_NOT_ELIGIBLE",
-        "AFFILIATE_ORDER_NOT_ATTRIBUTED",
-        "AFFILIATE_COMMISSION_NOT_CONFIRMED",
-        "UNSUPPORTED_AFFILIATE_CURRENCY",
-        "AFFILIATE_COMMISSION_EVENT_DUPLICATE",
-        "AFFILIATE_APPLICATION_NOT_PENDING",
-        "AFFILIATE_SETTLEMENT_FILE_ALREADY_IMPORTED",
-        "AFFILIATE_SETTLEMENT_ROW_DUPLICATE",
-        "AFFILIATE_SETTLEMENT_FILE_ALREADY_IMPORTED",
-        "AFFILIATE_SETTLEMENT_REPORT_TYPE_AMBIGUOUS",
-    ];
+    let status = 500;
 
-    const status = badRequestErrors.includes(code)
-        ? 400
-        : notFoundErrors.includes(code)
-            ? 404
-            : conflictErrors.includes(code)
-                ? 409
-                : 500;
+    if (badRequestErrors.includes(code)) {
+        status = 400;
+    } else if (notFoundErrors.includes(code)) {
+        status = 404;
+    } else if (conflictErrors.includes(code)) {
+        status = 409;
+    }
 
     return res.status(status).json({
         success: false,
@@ -1226,53 +1213,59 @@ router.get(
 
             const [rows] = await db.execute(
                 `SELECT
-                    o.id,
-                    o.network_id,
-                    n.code AS network_code,
-                    o.external_checkout_id,
-                    o.external_sub_order_id,
-                    o.product_external_id,
-                    o.sku_external_id,
-                    o.product_name,
-                    o.order_status,
-                    o.platform,
-                    o.country,
-                    o.conversion_time,
-                    o.fulfilled_time,
-                    o.delivered_time,
-                    o.returned_time,
-                    o.order_amount,
-                    o.adjustment,
-                    o.currency,
-                    o.commission_rate,
-                    o.payout,
-                    o.validity,
-                    o.payment_status,
-                    o.payment_advice_id,
-                    o.payment_bill_period,
-                    o.attribution,
-                    o.aff_sub_id,
-                    o.sub_id_1,
-                    o.sub_id_2,
-                    o.sub_id_3,
-                    o.sub_id_4,
-                    o.sub_id_5,
-                    o.sub_id_6,
-                    o.click_id,
-                    o.attribution_status,
-                    c.user_id AS attributed_user_id,
-                    o.imported_at,
-                    o.created_at,
-                    o.updated_at
-                 FROM affiliate_orders o
-                 JOIN affiliate_networks n
-                    ON n.id = o.network_id
-                 LEFT JOIN affiliate_clicks c
-                    ON c.id = o.click_id
-                 ${where}
-                 ORDER BY o.id DESC
-                 LIMIT ? OFFSET ?`,
-                [...params, limit, offset]
+                o.id,
+                o.network_id,
+                n.code AS network_code,
+                o.external_checkout_id,
+                o.external_sub_order_id,
+                o.product_external_id,
+                o.sku_external_id,
+                o.product_name,
+                o.order_status,
+                o.platform,
+                o.country,
+                o.conversion_time,
+                o.fulfilled_time,
+                o.delivered_time,
+                o.returned_time,
+                o.order_amount,
+                o.adjustment,
+                o.currency,
+                o.commission_rate,
+                o.payout,
+                o.payout AS expected_commission,
+                o.validity,
+                o.payment_status,
+                o.payment_advice_id,
+                o.payment_bill_period,
+                o.attribution,
+                o.aff_sub_id,
+                o.sub_id_1,
+                o.sub_id_2,
+                o.sub_id_3,
+                o.sub_id_4,
+                o.sub_id_5,
+                o.sub_id_6,
+                o.click_id,
+                o.attribution_status,
+                c.click_code,
+                c.user_id AS attributed_user_id,
+                c.product_id AS attributed_product_id,
+                c.network_id AS attributed_network_id,
+                c.clicked_at AS attributed_clicked_at,
+                c.attribution_status AS click_attribution_status,
+                o.imported_at,
+                o.created_at,
+                o.updated_at
+            FROM affiliate_orders o
+            JOIN affiliate_networks n
+                ON n.id = o.network_id
+            LEFT JOIN affiliate_clicks c
+                ON c.id = o.click_id
+            ${where}
+            ORDER BY o.id DESC
+            LIMIT ? OFFSET ?`,
+              [...params, limit, offset]
             );
 
             const [countRows] = await db.execute(
@@ -1283,17 +1276,84 @@ router.get(
             );
 
             const total = Number(countRows[0].total || 0);
+            const orderIds = rows.map(order => order.id);
 
-            return res.json({
-                success: true,
-                orders: rows,
-                pagination: {
-                    page,
-                    limit,
-                    total,
-                    totalPages: Math.ceil(total / limit)
-                }
-            });
+let auditMap = new Map();
+
+if (orderIds.length) {
+    const placeholders = orderIds.map(() => "?").join(",");
+
+    const [auditRows] = await db.execute(
+        `SELECT
+            entity_id,
+            new_data
+         FROM contributor_audit_logs
+         WHERE entity_type = ?
+           AND action = ?
+           AND entity_id IN (${placeholders})
+         ORDER BY created_at DESC, id DESC`,
+        [
+            "affiliate_order",
+            "affiliate_order.attributed",
+            ...orderIds.map(String)
+        ]
+    );
+
+    for (const audit of auditRows) {
+        const orderId = String(audit.entity_id);
+
+        // Giữ bản ghi mới nhất của mỗi Order.
+        if (auditMap.has(orderId)) continue;
+
+        let newData = audit.new_data;
+
+        if (typeof newData === "string") {
+            try {
+                newData = JSON.parse(newData);
+            } catch {
+                newData = null;
+            }
+        }
+
+        if (newData && typeof newData === "object") {
+            auditMap.set(orderId, newData);
+        }
+    }
+}
+
+const orders = rows.map(order => {
+    const auditData = auditMap.get(String(order.id)) || null;
+
+    return {
+        ...order,
+
+        verification_details: auditData
+            ? {
+                ...auditData.verification,
+                attribution_status: auditData.attributionStatus || null,
+                source: auditData.source || null,
+                click_id: auditData.clickId || null,
+                click_code: auditData.clickCode || null,
+                user_id: auditData.userId || null,
+                product_id: auditData.productId || null,
+                product_external_id: auditData.productExternalId || null,
+                sku_external_id: auditData.skuExternalId || null
+            }
+            : null
+    };
+
+});
+
+return res.json({
+    success: true,
+    orders,
+    pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit)
+    }
+});
         } catch (error) {
             return sendError(res, error);
         }
