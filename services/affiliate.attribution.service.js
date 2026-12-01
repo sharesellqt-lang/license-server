@@ -67,10 +67,14 @@ function getConversionTimePrecision(order) {
 
     const metadata = String(
         rawData.__conversionTimePrecision || ""
-    ).toLowerCase();
+    ).trim().toLowerCase();
 
     if (metadata === "date_only" || metadata === "datetime") {
         return metadata;
+    }
+
+    if (metadata === "unknown") {
+        return "unknown";
     }
 
     for (const [key, value] of Object.entries(rawData)) {
@@ -88,14 +92,16 @@ function getConversionTimePrecision(order) {
             return "date_only";
         }
 
-        if (/^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}/.test(raw)) {
+        if (/^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}(?::\d{2})?$/.test(raw)) {
             return "datetime";
         }
+
+        return "unknown";
     }
 
-    return "datetime";
+    // Không có dữ liệu gốc để xác định độ chính xác.
+    return "unknown";
 }
-
 function normalizeDatePart(value) {
     if (!value) return null;
 
@@ -153,6 +159,10 @@ function validateClickTime(order, click) {
 
     const precision = getConversionTimePrecision(order);
 
+    if (precision === "unknown") {
+        throw new Error("AFFILIATE_CONVERSION_TIME_PRECISION_UNKNOWN");
+    }
+
     const conversionDate = normalizeDatePart(order.conversion_time);
     const clickDate = normalizeDatePart(click.clicked_at);
 
@@ -161,7 +171,9 @@ function validateClickTime(order, click) {
     }
 
     if (precision === "date_only") {
-        if (clickDate < conversionDate) return true;
+        if (clickDate < conversionDate) {
+            return true;
+        }
 
         if (clickDate > conversionDate) {
             throw new Error("AFFILIATE_CLICK_TIME_INVALID");

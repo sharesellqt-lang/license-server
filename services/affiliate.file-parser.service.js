@@ -45,6 +45,31 @@ function hasTimeFormat(format) {
   return /h|s|am\/pm|a\/p/i.test(normalized);
 }
 
+function getDatePrecision(value, cell = null) {
+    // Excel date cell: dựa vào number format của ô.
+    if (cell?.t === "d" || value instanceof Date) {
+        return hasTimeFormat(cell?.z)
+            ? "datetime"
+            : "date_only";
+    }
+
+    // CSV hoặc dữ liệu ngày dạng chuỗi.
+    const raw = String(value ?? "").trim();
+
+    if (!raw) return "unknown";
+
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+        return "date_only";
+    }
+
+    if (
+        /^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/i.test(raw)
+    ) {
+        return "datetime";
+    }
+
+    return "unknown";
+}
 function formatDateValue(value, includeTime) {
   const pad = (number) => String(number).padStart(2, "0");
 
@@ -222,9 +247,9 @@ function getWorksheetRange(worksheet) {
   return range;
 }
 
+
 function buildRows(matrix, options = {}, worksheet = null, range = null) {
   const requestedHeaderRow = options.headerRowIndex;
-
   let headerIndex = Number.isInteger(requestedHeaderRow)
     ? requestedHeaderRow
     : matrix.findIndex((row) => !isEmptyRow(row));
@@ -268,11 +293,7 @@ function buildRows(matrix, options = {}, worksheet = null, range = null) {
     }
 
     normalizedHeaders.add(normalized);
-    headers.push({
-      index,
-      original,
-      normalized
-    });
+    headers.push({ index, original, normalized });
   }
 
   if (!headers.length) {
@@ -282,6 +303,10 @@ function buildRows(matrix, options = {}, worksheet = null, range = null) {
     );
   }
 
+  const conversionTimeHeader = headers.find((header) =>
+    header.normalized === "conversion_time"
+  );
+
   const rows = [];
 
   for (let index = headerIndex + 1; index < matrix.length; index++) {
@@ -290,22 +315,63 @@ function buildRows(matrix, options = {}, worksheet = null, range = null) {
     if (isEmptyRow(sourceRow)) continue;
 
     const row = {
-      __rowNumber: index + 1
+      __rowNumber: (range?.s.r || 0) + index + 1
     };
 
-   for (const header of headers) {
-  const cellAddress = XLSX.utils.encode_cell({
-    r: (range?.s.r || 0) + index,
-    c: (range?.s.c || 0) + header.index
-  });
+    for (const header of headers) {
+      const cellAddress = XLSX.utils.encode_cell({
+        r: (range?.s.r || 0) + index,
+        c: (range?.s.c || 0) + header.index
+      });
 
-  const cell = worksheet?.[cellAddress] || null;
+      const cell = worksheet?.[cellAddress] || null;
 
-  row[header.original] = cleanCellValue(
-    sourceRow[header.index],
-    cell
-  );
-}
+      row[header.original] = cleanCellValue(
+        sourceRow[header.index],
+        cell
+      );
+    }
+
+    // Giữ lại độ chính xác gốc của Conversion Time từ Excel.
+    if (conversionTimeHeader) {
+      const cellAddress = XLSX.utils.encode_cell({
+        r: (range?.s.r || 0) + index,
+        c: (range?.s.c || 0) + conversionTimeHeader.index
+      });
+
+      const cell = worksheet?.[cellAddress] || null;
+      const rawValue = cell?.v;
+
+      let precision = "unknown";
+
+      if (rawValue instanceof Date) {
+        precision = hasTimeFormat(cell?.z)
+          ? "datetime"
+          : "date_only";
+      } else if (typeof rawValue === "number" && cell?.t === "n") {
+        // Excel lưu ngày giờ dưới dạng serial number.
+        // Phần thập phân biểu diễn thời gian trong ngày.
+        const fractionalDay = rawValue - Math.floor(rawValue);
+
+        precision = fractionalDay > 0
+          ? "datetime"
+          : "date_only";
+      } else {
+        const value = String(
+          row[conversionTimeHeader.original] ?? ""
+        ).trim();
+
+        if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+          precision = "date_only";
+        } else if (
+          /^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}(?::\d{2})?$/.test(value)
+        ) {
+          precision = "datetime";
+        }
+      }
+
+      row.__conversionTimePrecision = precision;
+    }
 
     rows.push(row);
 
@@ -321,7 +387,7 @@ function buildRows(matrix, options = {}, worksheet = null, range = null) {
     headers: headers.map((header) => header.original),
     normalizedHeaders: headers.map((header) => header.normalized),
     rows,
-    headerRowNumber: headerIndex + 1
+    headerRowNumber: (range?.s.r || 0) + headerIndex + 1
   };
 }
 

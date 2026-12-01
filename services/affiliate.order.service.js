@@ -164,14 +164,19 @@ function dateValue(value) {
     );
 }
 function getConversionTimePrecision(value) {
+    // Excel parser có thể chuyển cả ô chỉ có ngày thành Date.
+    // Không thể suy ra độ chính xác từ Date object.
+    if (value instanceof Date) {
+        return "unknown";
+    }
+
     const raw = String(value ?? "").trim();
 
     if (!raw) return "unknown";
 
     // Có giờ, phút hoặc giây.
     if (
-        /^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}(?::\d{2})?/.test(raw) ||
-        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw)
+        /^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/i.test(raw)
     ) {
         return "datetime";
     }
@@ -197,8 +202,17 @@ function normalizeOrder(row) {
 
     const conversionTime = dateValue(conversionTimeRaw);
 
-    const conversionTimePrecision =
-        getConversionTimePrecision(conversionTimeRaw);
+    const parserPrecision = String(
+    row.__conversionTimePrecision || ""
+).trim().toLowerCase();
+
+const conversionTimePrecision = [
+    "date_only",
+    "datetime",
+    "unknown"
+].includes(parserPrecision)
+    ? parserPrecision
+    : getConversionTimePrecision(conversionTimeRaw);
 
     if (!subOrderId && !skuOrderId && !checkoutId) {
         throw new Error("AFFILIATE_ORDER_IDENTIFIER_REQUIRED");
@@ -255,7 +269,10 @@ function normalizeOrder(row) {
         subId5: text(pick(data, "Sub ID 5"), 150),
         subId6: text(pick(data, "Sub ID 6"), 150),
 
-        rawData: row
+        rawData: {
+    ...row,
+    __conversionTimePrecision: conversionTimePrecision
+}
     };
 }
 
