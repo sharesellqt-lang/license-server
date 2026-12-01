@@ -324,8 +324,8 @@ function sendError(res, error) {
         "AFFILIATE_SETTLEMENT_CURRENCY_INVALID",
         "AFFILIATE_SETTLEMENT_ADVICE_GENERATED_TIME_INVALID",
         "AFFILIATE_SETTLEMENT_STATUS_UPDATED_TIME_INVALID",
-        AFFILIATE_CONVERSION_PREVIEW_REQUIRED,
-        AFFILIATE_CONVERSION_FILE_CHANGED,
+        "AFFILIATE_CONVERSION_PREVIEW_REQUIRED",
+        "AFFILIATE_CONVERSION_FILE_CHANGED",
     ];
 
     const notFoundErrors = [
@@ -1700,4 +1700,24 @@ router.post(
     }
 );
 
+router.post(
+    "/settlements/reconcile",
+    requireContributorPermission("affiliate.sync"),
+    async (req, res) => {
+        try {
+            const result = await settlementService.reconcileSettlementImports({
+                networkCode: req.body?.networkCode || "lazada",
+                createdBy: req.user?.id || null
+            });
+
+            return res.json({
+                success: true,
+                message: "Đã hoàn tất đối soát Payment Bill và Payment Advice. Chưa xác nhận thanh toán hoặc cấp Affiliate Credits.",
+                data: result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
 module.exports = router;

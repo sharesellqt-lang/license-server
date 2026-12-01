@@ -597,8 +597,472 @@ async function importSettlementReport(parsed, options = {}) {
 }
 
 
+function decimalToMinorUnits(value) {
+    if (value === null || value === undefined || value === "") return null;
+
+    const raw = String(value).trim();
+    const match = raw.match(/^(-?)(\d+)(?:\.(\d{1,2}))?$/);
+
+    if (!match) {
+        throw new Error("AFFILIATE_SETTLEMENT_AMOUNT_INVALID");
+    }
+
+    const sign = match[1] === "-" ? -1n : 1n;
+    const whole = BigInt(match[2]);
+    const fraction = BigInt((match[3] || "").padEnd(2, "0"));
+
+    return sign * (whole * 100n + fraction);
+}
+
+function minorUnitsToDecimal(value) {
+    if (value === null || value === undefined) return null;
+
+    const amount = BigInt(value);
+    const sign = amount < 0n ? "-" : "";
+    const absolute = amount < 0n ? -amount : amount;
+
+    return `${sign}${absolute / 100n}.${String(absolute % 100n).padStart(2, "0")}`;
+}
+
+function uniqueField(rows, getter) {
+    const values = rows
+        .map(getter)
+        .map(normalizeText)
+        .filter(Boolean);
+
+    const unique = [...new Set(values.map(value => value.trim().toUpperCase()))];
+
+    return {
+        value: values.length ? values[0].trim() : null,
+        consistent: unique.length <= 1
+    };
+}
+
+function aggregatePaymentBill(rows, errors) {
+    if (!rows.length) return null;
+
+    const currency = uniqueField(rows, row => row.currency);
+    const period = uniqueField(
+        rows,
+        row => row.payment_bill_period || row.bill_cycle
+    );
+    const paymentStatus = uniqueField(rows, row => row.payment_status);
+
+    if (!currency.consistent) errors.push("PAYMENT_BILL_CURRENCY_CONFLICT");
+    if (!period.consistent) errors.push("PAYMENT_BILL_PERIOD_CONFLICT");
+    if (!paymentStatus.consistent) errors.push("PAYMENT_BILL_STATUS_CONFLICT");
+
+    let total = 0n;
+    let amountValid = true;
+
+    for (const row of rows) {
+        const amount = decimalToMinorUnits(row.approved_commission);
+
+        if (amount === null) {
+            amountValid = false;
+            continue;
+        }
+
+        total += amount;
+    }
+
+    if (!amountValid) {
+        errors.push("PAYMENT_BILL_AMOUNT_MISSING");
+    }
+
+    if (!currency.value) errors.push("PAYMENT_BILL_CURRENCY_MISSING");
+    if (!period.value) errors.push("PAYMENT_BILL_PERIOD_MISSING");
+    if (!paymentStatus.value) errors.push("PAYMENT_BILL_STATUS_MISSING");
+
+    return {
+        currency: currency.value,
+        period: period.value,
+        paymentStatus: paymentStatus.value,
+        amount: amountValid ? minorUnitsToDecimal(total) : null
+    };
+}
+
+function normalizeCompareValue(value) {
+    return normalizeText(value)?.trim().toUpperCase() || null;
+}
+
+async function reconcileSettlementImports(options = {}) {
+    const conn = await db.getConnection();
+
+    try {
+        await conn.beginTransaction();
+
+        const network = await resolveNetwork(
+            conn,
+            options.networkCode || "lazada"
+        );
+
+        // Khóa các dòng staging trong lúc xác định phiên bản báo cáo mới nhất.
+        const [sourceRows] = await conn.execute(
+            `SELECT
+                r.id AS import_row_id,
+                r.import_id,
+                r.report_type,
+                r.payment_advice_id,
+                r.bill_cycle,
+                r.currency,
+                r.approved_commission,
+                r.payment_bill_period,
+                r.payment_status,
+                r.invoice_status,
+                r.final_amount,
+                r.payment_period,
+                r.advice_generated_at,
+                r.status_updated_at,
+                i.source_file_name,
+                i.source_file_hash,
+                i.created_at AS import_created_at
+             FROM affiliate_settlement_import_rows r
+             INNER JOIN affiliate_settlement_imports i
+                ON i.id = r.import_id
+             WHERE i.network_id = ?
+               AND i.status IN ('success', 'partial')
+               AND r.payment_advice_id IS NOT NULL
+               AND TRIM(r.payment_advice_id) <> ''
+             ORDER BY i.created_at DESC, i.id DESC, r.id ASC
+             FOR UPDATE`,
+            [network.id]
+        );
+
+        // Chỉ lấy lần import mới nhất của từng loại báo cáo cho từng Advice ID.
+        const latest = new Map();
+
+        for (const row of sourceRows) {
+            const adviceId = normalizeText(row.payment_advice_id);
+            const key = `${row.report_type}:${adviceId}`;
+
+            if (!latest.has(key)) {
+                latest.set(key, {
+                    reportType: row.report_type,
+                    adviceId,
+                    importId: row.import_id,
+                    fileName: row.source_file_name,
+                    fileHash: row.source_file_hash,
+                    rows: []
+                });
+            }
+
+            const group = latest.get(key);
+
+            if (String(group.importId) === String(row.import_id)) {
+                group.rows.push(row);
+            }
+        }
+
+        const adviceGroups = new Map();
+
+        for (const group of latest.values()) {
+            if (!adviceGroups.has(group.adviceId)) {
+                adviceGroups.set(group.adviceId, {});
+            }
+
+            adviceGroups.get(group.adviceId)[group.reportType] = group;
+        }
+
+        const results = [];
+
+        for (const [adviceId, reports] of adviceGroups.entries()) {
+            const bill = reports.payment_bill || null;
+            const advice = reports.payment_advice || null;
+            const errors = [];
+
+            if (!bill) errors.push("PAYMENT_BILL_MISSING");
+            if (!advice) errors.push("PAYMENT_ADVICE_MISSING");
+
+            const billData = bill
+                ? aggregatePaymentBill(bill.rows, errors)
+                : null;
+
+            let adviceData = null;
+
+            if (advice) {
+                if (advice.rows.length !== 1) {
+                    errors.push("PAYMENT_ADVICE_DUPLICATE_ROWS");
+                }
+
+                const row = advice.rows[0];
+
+                if (row) {
+                    adviceData = {
+                        paymentStatus: normalizeText(row.payment_status),
+                        invoiceStatus: normalizeText(row.invoice_status),
+                        amount: row.final_amount === null
+                            ? null
+                            : String(row.final_amount),
+                        period: normalizeText(row.payment_period),
+                        generatedAt: row.advice_generated_at,
+                        statusUpdatedAt: row.status_updated_at
+                    };
+
+                    if (!adviceData.paymentStatus) {
+                        errors.push("PAYMENT_ADVICE_STATUS_MISSING");
+                    }
+
+                    if (!adviceData.invoiceStatus) {
+                        errors.push("PAYMENT_ADVICE_INVOICE_STATUS_MISSING");
+                    }
+
+                    if (!adviceData.amount) {
+                        errors.push("PAYMENT_ADVICE_AMOUNT_MISSING");
+                    }
+
+                    if (!adviceData.period) {
+                        errors.push("PAYMENT_ADVICE_PERIOD_MISSING");
+                    }
+                }
+            }
+
+            if (billData && adviceData) {
+                if (
+                    billData.amount !== null &&
+                    adviceData.amount !== null &&
+                    decimalToMinorUnits(billData.amount) !==
+                    decimalToMinorUnits(adviceData.amount)
+                ) {
+                    errors.push("SETTLEMENT_AMOUNT_MISMATCH");
+                }
+
+                if (
+                    billData.period &&
+                    adviceData.period &&
+                    normalizeCompareValue(billData.period) !==
+                    normalizeCompareValue(adviceData.period)
+                ) {
+                    errors.push("SETTLEMENT_PERIOD_MISMATCH");
+                }
+
+                if (
+                    billData.paymentStatus &&
+                    adviceData.paymentStatus &&
+                    normalizeCompareValue(billData.paymentStatus) !==
+                    normalizeCompareValue(adviceData.paymentStatus)
+                ) {
+                    errors.push("SETTLEMENT_PAYMENT_STATUS_MISMATCH");
+                }
+            }
+
+            const reportPairMatched =
+                Boolean(bill && advice) &&
+                errors.length === 0;
+
+            const rowStatus = !bill || !advice
+            ? "unmatched"
+            : errors.length > 0
+                ? "conflict"
+                : "matched";
+
+            const note = reportPairMatched
+                ? "Payment Bill và Payment Advice khớp dữ liệu cấp báo cáo. Chưa xác nhận thanh toán hoặc đối soát đơn hàng."
+                : errors.join(", ");
+
+            // Chỉ cập nhật các dòng thuộc những lần import mới nhất đã chọn.
+            if (bill) {
+                await conn.execute(
+                    `UPDATE affiliate_settlement_import_rows
+                     SET reconciliation_status = ?,
+                         reconciliation_note = ?
+                     WHERE import_id = ?
+                       AND report_type = 'payment_bill'
+                       AND payment_advice_id = ?`,
+                    [rowStatus, note, bill.importId, adviceId]
+                );
+            }
+
+            if (advice) {
+                await conn.execute(
+                    `UPDATE affiliate_settlement_import_rows
+                     SET reconciliation_status = ?,
+                         reconciliation_note = ?
+                     WHERE import_id = ?
+                       AND report_type = 'payment_advice'
+                       AND payment_advice_id = ?`,
+                    [rowStatus, note, advice.importId, adviceId]
+                );
+            }
+
+            let settlementId = null;
+            let settlementStatus = null;
+            let preservedTerminalState = false;
+
+            // Không tự suy đoán currency nếu chưa có Payment Bill hợp lệ.
+            if (billData && billData.currency) {
+                const [existing] = await conn.execute(
+                    `SELECT id, status
+                     FROM affiliate_settlements
+                     WHERE network_id = ?
+                       AND payment_advice_id = ?
+                     LIMIT 1
+                     FOR UPDATE`,
+                    [network.id, adviceId]
+                );
+
+                const existingSettlement = existing[0] || null;
+
+                if (
+                    existingSettlement &&
+                    ["confirmed", "rejected"].includes(existingSettlement.status)
+                ) {
+                    settlementId = existingSettlement.id;
+                    settlementStatus = existingSettlement.status;
+                    preservedTerminalState = true;
+                } else {
+                    const billPeriod = billData.period;
+                    const advicePeriod = adviceData?.period || null;
+                    const finalAmount = adviceData?.amount || null;
+
+                    const reportedAmount = billData.amount !== null
+                        ? billData.amount
+                        : finalAmount;
+
+                    const sourceFileNames = [
+                        bill?.fileName,
+                        advice?.fileName
+                    ].filter(Boolean);
+
+                    const sourceFileHash = sha256(JSON.stringify({
+                        networkId: network.id,
+                        adviceId,
+                        billImportId: bill?.importId || null,
+                        billFileHash: bill?.fileHash || null,
+                        adviceImportId: advice?.importId || null,
+                        adviceFileHash: advice?.fileHash || null
+                    }));
+
+                    const rawData = JSON.stringify({
+                        reconciliationType: "report_level",
+                        paymentAdviceId: adviceId,
+                        paymentBillImportId: bill?.importId || null,
+                        paymentAdviceImportId: advice?.importId || null,
+                        paymentBillRows: bill?.rows.length || 0,
+                        paymentAdviceRows: advice?.rows.length || 0,
+                        billAmount: billData.amount,
+                        adviceFinalAmount: finalAmount,
+                        reportPairMatched,
+                        errors
+                    });
+
+                    const nextStatus = reportPairMatched
+                        ? "imported"
+                        : "reconciling";
+
+                    const [saveResult] = await conn.execute(
+                        `INSERT INTO affiliate_settlements (
+                            network_id,
+                            payment_advice_id,
+                            payment_bill_period,
+                            payment_period,
+                            advice_generated_at,
+                            status_updated_at,
+                            source_payment_status,
+                            invoice_status,
+                            currency,
+                            reported_amount,
+                            final_amount,
+                            matched_amount,
+                            status,
+                            source_file_name,
+                            source_file_hash,
+                            raw_data,
+                            total_rows,
+                            matched_rows,
+                            unmatched_rows,
+                            created_by
+                        ) VALUES (
+                            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?
+                        )
+                        ON DUPLICATE KEY UPDATE
+                            payment_bill_period = VALUES(payment_bill_period),
+                            payment_period = VALUES(payment_period),
+                            advice_generated_at = VALUES(advice_generated_at),
+                            status_updated_at = VALUES(status_updated_at),
+                            source_payment_status = VALUES(source_payment_status),
+                            invoice_status = VALUES(invoice_status),
+                            currency = VALUES(currency),
+                            reported_amount = VALUES(reported_amount),
+                            final_amount = VALUES(final_amount),
+                            status = VALUES(status),
+                            source_file_name = VALUES(source_file_name),
+                            source_file_hash = VALUES(source_file_hash),
+                            raw_data = VALUES(raw_data),
+                            total_rows = VALUES(total_rows),
+                            matched_rows = VALUES(matched_rows),
+                            unmatched_rows = VALUES(unmatched_rows)`,
+                        [
+                            network.id,
+                            adviceId,
+                            billPeriod,
+                            advicePeriod,
+                            adviceData?.generatedAt || null,
+                            adviceData?.statusUpdatedAt || null,
+                            adviceData?.paymentStatus || billData.paymentStatus,
+                            adviceData?.invoiceStatus || null,
+                            billData.currency,
+                            reportedAmount,
+                            finalAmount,
+                            nextStatus,
+                            sourceFileNames.join(" | ") || null,
+                            sourceFileHash,
+                            rawData,
+                            (bill?.rows.length || 0) + (advice?.rows.length || 0),
+                            reportPairMatched
+                                ? (bill?.rows.length || 0) + (advice?.rows.length || 0)
+                                : 0,
+                            reportPairMatched
+                                ? 0
+                                : (bill?.rows.length || 0) + (advice?.rows.length || 0),
+                            options.createdBy || null
+                        ]
+                    );
+
+                    settlementId = saveResult.insertId || existingSettlement?.id || null;
+                    settlementStatus = nextStatus;
+                }
+            }
+
+            results.push({
+                paymentAdviceId: adviceId,
+                paymentBillImportId: bill?.importId || null,
+                paymentAdviceImportId: advice?.importId || null,
+                billAmount: billData?.amount || null,
+                adviceFinalAmount: adviceData?.amount || null,
+                paymentStatus: adviceData?.paymentStatus ||
+                    billData?.paymentStatus || null,
+                reportPairMatched,
+                reconciliationStatus: rowStatus,
+                settlementId,
+                settlementStatus,
+                preservedTerminalState,
+                errors
+            });
+        }
+
+        await conn.commit();
+
+        return {
+            success: true,
+            networkCode: network.code,
+            processedAdviceCount: results.length,
+            matchedCount: results.filter(item => item.reportPairMatched).length,
+            issueCount: results.filter(item => !item.reportPairMatched).length,
+            results
+        };
+    } catch (error) {
+        await conn.rollback();
+        throw error;
+    } finally {
+        conn.release();
+    }
+}
+
+
 module.exports = {
     detectReportType,
     previewSettlementReport,
-    importSettlementReport
+    importSettlementReport,
+    reconcileSettlementImports
 };
