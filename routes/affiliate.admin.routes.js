@@ -313,6 +313,7 @@ const badRequestErrors = [
     "INVALID_AFFILIATE_SETTLEMENT_ID",
     "INVALID_AFFILIATE_SETTLEMENT_STATUS",
     "INVALID_AFFILIATE_SETTLEMENT_ITEM_STATUS",
+    
 ];
 
 const notFoundErrors = [
@@ -1985,4 +1986,91 @@ router.get(
     }
 );
 
+router.post(
+    "/settlements/orders/reconcile",
+    requireContributorPermission("affiliate.sync"),
+    async (req, res) => {
+        try {
+            const result = await settlementService.reconcileSettlementOrders({
+                settlementId: req.body.settlementId,
+                networkCode: req.body.networkCode,
+                createdBy: req.user?.id || null
+            });
+
+            return res.json({
+                success: true,
+                data: result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+router.get(
+    "/settlements/orders",
+    requireContributorPermission("affiliate.view"),
+    async (req, res) => {
+        try {
+            const result = await settlementService.getSettlementOrders({
+                page: req.query.page,
+                limit: req.query.limit,
+                networkCode: req.query.networkCode,
+                settlementId: req.query.settlementId,
+                status: req.query.status,
+                search: req.query.search
+            });
+
+            return res.json({
+                success: true,
+                data: result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+router.get(
+    "/settlements/orders/unlinked",
+    requireContributorPermission("affiliate.view"),
+    async (req, res) => {
+        try {
+            const result = await settlementService.getUnlinkedSettlementOrders({
+                page: req.query.page,
+                limit: req.query.limit,
+                networkCode: req.query.networkCode
+            });
+
+            return res.json({
+                success: true,
+                data: result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+router.get(
+    "/settlements/:id/items",
+    requireContributorPermission("affiliate.view"),
+    async (req, res) => {
+        try {
+            const result = await settlementService.getSettlementOrderItems(
+                req.params.id,
+                {
+                    page: req.query.page,
+                    limit: req.query.limit,
+                    status: req.query.status
+                }
+            );
+
+            return res.json({
+                success: true,
+                data: result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
 module.exports = router;
