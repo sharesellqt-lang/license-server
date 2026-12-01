@@ -15,6 +15,7 @@ const productImportService = require("../services/affiliate.product-import.servi
 const carouselService = require("../services/affiliate.carousel.service");
 const applicationService = require("../services/affiliate.application.service");
 const settlementService = require("../services/affiliate.settlement.service");
+const commissionService = require("../services/affiliate.commission.service");
 const {
   uploadAffiliateReport
 } = require("../middleware/affiliate.upload.middleware");
@@ -373,6 +374,98 @@ const conflictErrors = [
     });
 }
 
+async function getCommissionOrderContext(orderId) {
+    const [rows] = await db.execute(
+        `SELECT
+            o.id,
+            o.network_id,
+            n.code AS network_code,
+            o.external_checkout_id,
+            o.external_sub_order_id,
+            o.product_name,
+            o.order_status,
+            o.returned_time,
+            o.currency,
+            o.payout,
+            o.validity,
+            o.payment_status,
+            o.payment_advice_id,
+            o.payment_bill_period,
+            o.click_id,
+            o.attribution_status,
+            c.user_id AS attributed_user_id,
+            c.click_code,
+            c.attribution_status AS click_attribution_status
+         FROM affiliate_orders o
+         JOIN affiliate_networks n ON n.id = o.network_id
+         LEFT JOIN affiliate_clicks c ON c.id = o.click_id
+         WHERE o.id = ?
+         LIMIT 1`,
+        [orderId]
+    );
+
+    const order = rows[0];
+
+    if (!order) {
+        throw new Error("AFFILIATE_ORDER_NOT_FOUND");
+    }
+
+    const reasons = [];
+    const paymentStatus = String(order.payment_status || "").trim().toLowerCase();
+    const validity = String(order.validity || "").trim().toLowerCase();
+    const orderStatus = String(order.order_status || "").trim().toLowerCase();
+    const currency = String(order.currency || "").trim().toUpperCase();
+    const payout = String(order.payout ?? "").trim();
+
+    const terminalStatuses = [
+        "cancelled",
+        "canceled",
+        "returned",
+        "rejected",
+        "invalid"
+    ];
+
+    if (!order.click_id || !order.attributed_user_id) {
+        reasons.push("ORDER_ATTRIBUTION_MISSING");
+    }
+
+    if (
+        order.attribution_status !== "verified" ||
+        order.click_attribution_status !== "verified"
+    ) {
+        reasons.push("ORDER_ATTRIBUTION_NOT_VERIFIED");
+    }
+
+    if (paymentStatus !== "paid") {
+        reasons.push("ORDER_PAYMENT_NOT_CONFIRMED");
+    }
+
+    if (validity !== "valid") {
+        reasons.push("ORDER_VALIDITY_NOT_VALID");
+    }
+
+    if (terminalStatuses.includes(orderStatus) || order.returned_time) {
+        reasons.push("ORDER_IS_TERMINAL");
+    }
+
+    if (currency !== "VND") {
+        reasons.push("UNSUPPORTED_AFFILIATE_CURRENCY");
+    }
+
+    if (!/^\d+(?:\.0+)?$/.test(payout)) {
+        reasons.push(
+            payout ? "INVALID_AFFILIATE_PAYOUT_PRECISION" : "INVALID_AFFILIATE_PAYOUT"
+        );
+    }
+
+    return {
+        order,
+        eligibility: {
+            eligible: reasons.length === 0,
+            reasons
+        }
+    };
+}
 // =====================================================
 // PRODUCTS
 // =====================================================
@@ -1362,6 +1455,91 @@ return res.json({
     }
 );
 
+// GET /commissions/orders/:id
+// Xem điều kiện xử lý và lịch sử Commission của một Order.
+router.get(
+    "/commissions/orders/:id",
+    requireContributorPermission("affiliate.order.view"),
+    async (req, res) => {
+        try {
+            const orderId = positiveId(
+                req.params.id,
+                "INVALID_COMMISSION_ORDER_ID"
+            );
+
+            const { order, eligibility } =
+                await getCommissionOrderContext(orderId);
+
+            const [commissions] = await db.execute(
+                `SELECT
+                    id,
+                    network_id,
+                    order_id,
+                    event_type,
+                    amount,
+                    currency,
+                    status,
+                    reward_transaction_id,
+                    processed_at,
+                    created_at
+                 FROM affiliate_commissions
+                 WHERE order_id = ?
+                 ORDER BY id DESC`,
+                [orderId]
+            );
+
+            return res.json({
+                success: true,
+                order,
+                eligibility,
+                commissions
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+// POST /commissions/orders/:id/process
+// Chỉ gọi Commission Service hiện có; không tự ghi Reward Ledger tại route.
+router.post(
+    "/commissions/orders/:id/process",
+    requireContributorPermission("affiliate.manage"),
+    async (req, res) => {
+        try {
+            const orderId = positiveId(
+                req.params.id,
+                "INVALID_COMMISSION_ORDER_ID"
+            );
+
+            const { eligibility } =
+                await getCommissionOrderContext(orderId);
+
+            if (!eligibility.eligible) {
+                return res.status(409).json({
+                    success: false,
+                    code: "AFFILIATE_COMMISSION_NOT_CONFIRMED",
+                    message: "Order chưa đáp ứng điều kiện xử lý Commission.",
+                    eligibility
+                });
+            }
+
+            // Commission Service tự khóa Order, kiểm tra lại điều kiện,
+            // xử lý idempotency và ghi Credits qua Reward Ledger.
+            const result = await commissionService.processOrderCommission(
+                orderId
+            );
+
+            return res.json({
+                success: true,
+                message: "Đã chạy xử lý Commission qua Affiliate Commission Service.",
+                data: result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
 // =====================================================
 // AFFILIATE COMMISSIONS
 // =====================================================
@@ -1986,91 +2164,4 @@ router.get(
     }
 );
 
-router.post(
-    "/settlements/orders/reconcile",
-    requireContributorPermission("affiliate.sync"),
-    async (req, res) => {
-        try {
-            const result = await settlementService.reconcileSettlementOrders({
-                settlementId: req.body.settlementId,
-                networkCode: req.body.networkCode,
-                createdBy: req.user?.id || null
-            });
-
-            return res.json({
-                success: true,
-                data: result
-            });
-        } catch (error) {
-            return sendError(res, error);
-        }
-    }
-);
-
-router.get(
-    "/settlements/orders",
-    requireContributorPermission("affiliate.view"),
-    async (req, res) => {
-        try {
-            const result = await settlementService.getSettlementOrders({
-                page: req.query.page,
-                limit: req.query.limit,
-                networkCode: req.query.networkCode,
-                settlementId: req.query.settlementId,
-                status: req.query.status,
-                search: req.query.search
-            });
-
-            return res.json({
-                success: true,
-                data: result
-            });
-        } catch (error) {
-            return sendError(res, error);
-        }
-    }
-);
-router.get(
-    "/settlements/orders/unlinked",
-    requireContributorPermission("affiliate.view"),
-    async (req, res) => {
-        try {
-            const result = await settlementService.getUnlinkedSettlementOrders({
-                page: req.query.page,
-                limit: req.query.limit,
-                networkCode: req.query.networkCode
-            });
-
-            return res.json({
-                success: true,
-                data: result
-            });
-        } catch (error) {
-            return sendError(res, error);
-        }
-    }
-);
-router.get(
-    "/settlements/:id/items",
-    requireContributorPermission("affiliate.view"),
-    async (req, res) => {
-        try {
-            const result = await settlementService.getSettlementOrderItems(
-                req.params.id,
-                {
-                    page: req.query.page,
-                    limit: req.query.limit,
-                    status: req.query.status
-                }
-            );
-
-            return res.json({
-                success: true,
-                data: result
-            });
-        } catch (error) {
-            return sendError(res, error);
-        }
-    }
-);
 module.exports = router;
