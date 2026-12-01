@@ -315,7 +315,8 @@ function sendError(res, error) {
         "AFFILIATE_CONVERSION_FILE_CHANGED",
         "INVALID_AFFILIATE_SETTLEMENT_ID",
         "INVALID_AFFILIATE_SETTLEMENT_STATUS",
-        "INVALID_AFFILIATE_SETTLEMENT_ITEM_STATUS"
+        "INVALID_AFFILIATE_SETTLEMENT_ITEM_STATUS",
+        "INVALID_COMMISSION_ORDER_ID",
     ];
 
     const notFoundErrors = [
@@ -380,7 +381,8 @@ function sendError(res, error) {
         "AFFILIATE_SETTLEMENT_PROOF_REFERENCE_REQUIRED",
         "AFFILIATE_SETTLEMENT_CONFIRMATION_NOTE_REQUIRED",
         "AFFILIATE_SETTLEMENT_REJECTION_REASON_REQUIRED",
-        "AFFILIATE_SETTLEMENT_NOT_READY_FOR_CONFIRMATION"
+        "AFFILIATE_SETTLEMENT_NOT_READY_FOR_CONFIRMATION",
+        "AFFILIATE_ATTRIBUTION_CLICK_REQUIRED",
     ];
 
     let status = 500;
@@ -394,12 +396,13 @@ function sendError(res, error) {
     }
 
     return res.status(status).json({
-        success: false,
-        code,
-        message: status === 500
-            ? "Affiliate operation failed"
-            : code
-    });
+    success: false,
+    code,
+    message: status === 500
+        ? "Affiliate operation failed"
+        : (error.userMessage || code),
+    userMessage: error.userMessage || null
+});
 }
 
 
@@ -443,6 +446,8 @@ async function getCommissionOrderContext(orderId) {
     const validity = String(order.validity || "").trim().toLowerCase();
     const orderStatus = String(order.order_status || "").trim().toLowerCase();
     const currency = String(order.currency || "").trim().toUpperCase();
+    const networkCode = String(order.network_code || "").trim().toLowerCase();
+    const paymentAdviceId = String(order.payment_advice_id || "").trim();
     const payout = String(order.payout ?? "").trim();
 
     const terminalStatuses = [
@@ -454,15 +459,14 @@ async function getCommissionOrderContext(orderId) {
         "invalid"
     ];
 
+    // 1. Attribution: xác minh trạng thái của Order.
+    if (!order.click_id || !order.attributed_user_id) {
+        reasons.push("AFFILIATE_ATTRIBUTION_CLICK_REQUIRED");
+    }
 
-// 1. Attribution: xác minh trạng thái của Order.
-if (!order.click_id || !order.attributed_user_id) {
-    reasons.push("AFFILIATE_ATTRIBUTION_CLICK_REQUIRED");
-}
-
-if (order.attribution_status !== "verified") {
-    reasons.push("AFFILIATE_ATTRIBUTION_NOT_VERIFIED");
-}
+    if (order.attribution_status !== "verified") {
+        reasons.push("AFFILIATE_ATTRIBUTION_NOT_VERIFIED");
+    }
 
     // 2. Điều kiện thanh toán và hiệu lực.
     if (paymentStatus !== "paid") {
@@ -478,7 +482,7 @@ if (order.attribution_status !== "verified") {
         reasons.push("ORDER_IS_TERMINAL");
     }
 
-    // 4. Tiền tệ và payout.
+    // 4. Tiền tệ và payout: chỉ chấp nhận VND nguyên.
     if (currency !== "VND") {
         reasons.push("UNSUPPORTED_AFFILIATE_CURRENCY");
     }
@@ -491,122 +495,146 @@ if (order.attribution_status !== "verified") {
         );
     }
 
-    // 5. Settlement chỉ được kiểm tra khi Order đã đủ điều kiện cơ bản.
     let settlement = null;
 
-    if (
-        reasons.length === 0 &&
-        order.network_code === "lazada" &&
-        order.payment_advice_id
-    ) {
-        const [settlementRows] = await db.execute(
-            `SELECT
-                s.id,
-                s.network_id,
-                s.payment_advice_id,
-                s.currency,
-                s.status,
-                s.confirmed_by,
-                s.confirmed_at,
-                s.raw_data,
-                si.id AS settlement_item_id,
-                si.amount AS settlement_item_amount,
-                si.currency AS settlement_item_currency,
-                si.reconciliation_status
-             FROM affiliate_settlements s
-             LEFT JOIN affiliate_settlement_items si
-                ON si.settlement_id = s.id
-               AND si.order_id = ?
-             WHERE s.network_id = ?
-               AND s.payment_advice_id = ?
-               AND s.status = 'confirmed'
-             LIMIT 2`,
-            [
-                order.id,
-                order.network_id,
-                order.payment_advice_id
-            ]
-        );
-
-        if (!settlementRows.length) {
-            reasons.push("AFFILIATE_ORDER_SETTLEMENT_NOT_CONFIRMED");
-        } else if (settlementRows.length !== 1) {
-            reasons.push("AFFILIATE_ORDER_SETTLEMENT_AMBIGUOUS");
+    // 5. Chỉ kiểm tra Settlement khi Order đã đủ điều kiện cơ bản.
+    if (reasons.length === 0) {
+        if (networkCode !== "lazada" || !paymentAdviceId) {
+            reasons.push("AFFILIATE_ORDER_SETTLEMENT_NOT_FOUND");
         } else {
-            const row = settlementRows[0];
+            // Tìm Settlement riêng, không JOIN Items để tránh đếm trùng.
+            const [settlementRows] = await db.execute(
+                `SELECT
+                    id,
+                    network_id,
+                    payment_advice_id,
+                    currency,
+                    status,
+                    confirmed_by,
+                    confirmed_at,
+                    raw_data
+                 FROM affiliate_settlements
+                 WHERE network_id = ?
+                   AND payment_advice_id = ?
+                   AND status = 'confirmed'
+                 ORDER BY id DESC
+                 LIMIT 2`,
+                [order.network_id, paymentAdviceId]
+            );
 
-            let rawData = {};
-
-            try {
-                rawData = typeof row.raw_data === "object"
-                    ? row.raw_data || {}
-                    : JSON.parse(row.raw_data || "{}");
-            } catch {
-                rawData = {};
-            }
-
-            const confirmation = rawData.actualPaymentConfirmation || {};
-
-            if (
-                String(row.currency || "").trim().toUpperCase() !== "VND" ||
-                !row.confirmed_by ||
-                !row.confirmed_at
-            ) {
-                reasons.push("AFFILIATE_ORDER_SETTLEMENT_CONFIRMATION_INVALID");
-            }
-
-            if (
-                confirmation.method !== "admin_manual_attestation" ||
-                !String(confirmation.proofReference || "").trim() ||
-                !String(confirmation.confirmationNote || "").trim() ||
-                !confirmation.confirmedBy ||
-                !confirmation.confirmedAt ||
-                String(confirmation.confirmedBy) !== String(row.confirmed_by)
-            ) {
-                reasons.push("AFFILIATE_ORDER_SETTLEMENT_PROOF_MISSING");
-            }
-
-            if (!row.settlement_item_id) {
-                reasons.push("AFFILIATE_ORDER_SETTLEMENT_ITEM_NOT_FOUND");
+            if (!settlementRows.length) {
+                reasons.push("AFFILIATE_ORDER_SETTLEMENT_NOT_CONFIRMED");
+            } else if (settlementRows.length !== 1) {
+                reasons.push("AFFILIATE_ORDER_SETTLEMENT_AMBIGUOUS");
             } else {
-                if (row.reconciliation_status !== "matched") {
-                    reasons.push("AFFILIATE_ORDER_SETTLEMENT_ITEM_NOT_MATCHED");
+                const row = settlementRows[0];
+
+                let rawData = {};
+
+                try {
+                    rawData = typeof row.raw_data === "object"
+                        ? row.raw_data || {}
+                        : JSON.parse(row.raw_data || "{}");
+                } catch {
+                    rawData = {};
+                }
+
+                const confirmation =
+                    rawData.actualPaymentConfirmation || {};
+
+                if (
+                    String(row.currency || "").trim().toUpperCase() !== "VND" ||
+                    !row.confirmed_by ||
+                    !row.confirmed_at
+                ) {
+                    reasons.push(
+                        "AFFILIATE_ORDER_SETTLEMENT_CONFIRMATION_INVALID"
+                    );
                 }
 
                 if (
-                    String(row.settlement_item_currency || "")
-                        .trim().toUpperCase() !== "VND"
+                    confirmation.method !== "admin_manual_attestation" ||
+                    !String(confirmation.proofReference || "").trim() ||
+                    !String(confirmation.confirmationNote || "").trim() ||
+                    !confirmation.confirmedBy ||
+                    !confirmation.confirmedAt ||
+                    String(confirmation.confirmedBy) !== String(row.confirmed_by)
                 ) {
-                    reasons.push("AFFILIATE_ORDER_SETTLEMENT_ITEM_CURRENCY_INVALID");
+                    reasons.push("AFFILIATE_ORDER_SETTLEMENT_PROOF_MISSING");
                 }
 
-                const itemAmount = String(
-                    row.settlement_item_amount ?? ""
-                ).trim();
+                // Tìm Item riêng và xác minh duy nhất một Item cho Order.
+                const [itemRows] = await db.execute(
+                    `SELECT
+                        id,
+                        amount,
+                        currency,
+                        reconciliation_status
+                     FROM affiliate_settlement_items
+                     WHERE settlement_id = ?
+                       AND order_id = ?
+                     ORDER BY id DESC
+                     LIMIT 2`,
+                    [row.id, order.id]
+                );
 
-                if (!/^\d+(?:\.0+)?$/.test(itemAmount)) {
-                    reasons.push("AFFILIATE_ORDER_SETTLEMENT_ITEM_AMOUNT_INVALID");
-                } else if (
-                    BigInt(itemAmount.split(".")[0]) !==
-                    BigInt(payout.split(".")[0])
-                ) {
-                    reasons.push("AFFILIATE_ORDER_SETTLEMENT_AMOUNT_MISMATCH");
+                let settlementItemId = null;
+
+                if (!itemRows.length) {
+                    reasons.push(
+                        "AFFILIATE_ORDER_SETTLEMENT_ITEM_NOT_FOUND"
+                    );
+                } else if (itemRows.length !== 1) {
+                    reasons.push(
+                        "AFFILIATE_ORDER_SETTLEMENT_ITEM_AMBIGUOUS"
+                    );
+                } else {
+                    const item = itemRows[0];
+                    settlementItemId = item.id;
+
+                    if (item.reconciliation_status !== "matched") {
+                        reasons.push(
+                            "AFFILIATE_ORDER_SETTLEMENT_ITEM_NOT_MATCHED"
+                        );
+                    }
+
+                    if (
+                        String(item.currency || "").trim().toUpperCase() !== "VND"
+                    ) {
+                        reasons.push(
+                            "AFFILIATE_ORDER_SETTLEMENT_ITEM_CURRENCY_INVALID"
+                        );
+                    }
+
+                    const itemAmount = String(item.amount ?? "").trim();
+
+                    if (!/^\d+(?:\.0+)?$/.test(itemAmount)) {
+                        reasons.push(
+                            "AFFILIATE_ORDER_SETTLEMENT_ITEM_AMOUNT_INVALID"
+                        );
+                    } else if (
+                        BigInt(itemAmount.split(".")[0]) !==
+                        BigInt(payout.split(".")[0])
+                    ) {
+                        reasons.push(
+                            "AFFILIATE_ORDER_SETTLEMENT_AMOUNT_MISMATCH"
+                        );
+                    }
                 }
-            }
 
-            settlement = {
-                id: row.id,
-                status: row.status,
-                settlementItemId: row.settlement_item_id || null,
-                actualPaymentConfirmed: false
-            };
+                settlement = {
+                    id: row.id,
+                    status: row.status,
+                    settlementItemId,
+                    actualPaymentConfirmed: false
+                };
 
-            if (reasons.length === 0) {
-                settlement.actualPaymentConfirmed = true;
+                // Chỉ đủ điều kiện khi toàn bộ kiểm tra đều đạt.
+                if (reasons.length === 0) {
+                    settlement.actualPaymentConfirmed = true;
+                }
             }
         }
-    } else if (reasons.length === 0) {
-        reasons.push("AFFILIATE_ORDER_SETTLEMENT_NOT_FOUND");
     }
 
     return {
@@ -2075,6 +2103,10 @@ router.post(
                 }
             );
 
+            const network = await resolveNetwork(
+                conn,
+                options.networkCode || "lazada"
+            );
             return res.json({
                 success: true,
                 message: result.status === "empty"
