@@ -233,127 +233,155 @@ function optionalText(value, maxLength, error) {
     return result;
 }
 
+
 function sendError(res, error) {
     const code = error.message || "AFFILIATE_OPERATION_FAILED";
-const badRequestErrors = [
-    "INVALID_AFFILIATE_NETWORK_ID",
-    "INVALID_AFFILIATE_PRODUCT_ID",
-    "INVALID_AFFILIATE_CATEGORY_ID",
-    "INVALID_AFFILIATE_ORDER_ID",
-    "INVALID_AFFILIATE_CLICK_CODE",
-    "INVALID_ACTOR_USER_ID",
-    "INVALID_AFFILIATE_SYNC_TYPE",
-    "INVALID_PAGINATION_PAGE",
-    "INVALID_PAGINATION_LIMIT",
-    "INVALID_SYNC_STATUS",
-    "INVALID_SYNC_DATA_TYPE",
-    "INVALID_ORDER_ATTRIBUTION_STATUS",
-    "INVALID_ORDER_PAYMENT_STATUS",
-    "INVALID_ORDER_STATUS",
-    "INVALID_COMMISSION_EVENT_TYPE",
-    "INVALID_COMMISSION_STATUS",
-    "INVALID_COMMISSION_ORDER_ID",
-    "INVALID_SEARCH_KEYWORD",
-    "AFFILIATE_REPORT_EMPTY",
-    "AFFILIATE_NETWORK_REQUIRED",
-    "AFFILIATE_IMPORT_DATA_REQUIRED",
-    "AFFILIATE_IMPORT_TOO_MANY_ROWS",
-    "AFFILIATE_IMPORT_DUPLICATE_ROW",
-    "AFFILIATE_ORDER_IDENTIFIER_REQUIRED",
-    "INVALID_PRODUCT_TITLE",
-    "INVALID_PRODUCT_PRICE",
-    "INVALID_PRODUCT_CURRENCY",
-    "INVALID_PRODUCT_URL",
-    "INVALID_PRODUCT_STATUS",
-    "INVALID_PRODUCT_SOURCE_TYPE",
-    "INVALID_PRODUCT_TEXT_LENGTH",
-    "INVALID_PRODUCT_IMPORT_ROW",
-    "INVALID_PRODUCT_IMAGE_URL",
-    "INVALID_AFFILIATE_LINK",
-    "INVALID_FINAL_URL",
-    "INVALID_EXTERNAL_PRODUCT_ID",
-    "INVALID_EXTERNAL_SKU_ID",
-    "INVALID_CATEGORY_ID",
-    "INVALID_NETWORK_ID",
-    "AFFILIATE_SUB_ID_1_MISSING",
-    "AFFILIATE_CLICK_TIME_MISSING",
-    "AFFILIATE_CLICK_TIME_AMBIGUOUS",
-    "AFFILIATE_CONVERSION_TIME_MISSING",
-    "AFFILIATE_ORDER_PRODUCT_ID_MISSING",
-    "INVALID_AFFILIATE_PAYOUT",
-    "INVALID_AFFILIATE_PAYOUT_PRECISION",
-    "INVALID_AFFILIATE_COMMISSION_TOTAL",
-    "AFFILIATE_CATEGORY_INACTIVE",
-    "AFFILIATE_CATEGORY_AMBIGUOUS",
-    "INVALID_APPLICATION_STATUS",
-    "INVALID_APPLICATION_SEARCH",
-    "INVALID_APPLICATION_ID",
-    "INVALID_USER_ID",
-    "INVALID_APPLICATION_ADMIN_NOTE",
-    "APPLICATION_REJECTION_REASON_REQUIRED",
-    "INVALID_SYNC_DATE",
-    "INVALID_SYNC_DATE_RANGE",
-    "AFFILIATE_SETTLEMENT_REPORT_TYPE_REQUIRED",
-    "AFFILIATE_SETTLEMENT_REPORT_TYPE_INVALID",
-    "AFFILIATE_SETTLEMENT_HEADERS_INVALID",
-    "AFFILIATE_SETTLEMENT_IMPORT_DATA_REQUIRED",
-    "AFFILIATE_SETTLEMENT_IMPORT_TOO_MANY_ROWS",
-    "AFFILIATE_SETTLEMENT_ROW_INVALID",
-    "INVALID_AFFILIATE_HEADER_ROW",
-    "AFFILIATE_SETTLEMENT_FILE_HASH_INVALID",
-    "AFFILIATE_SETTLEMENT_PAYMENT_ADVICE_ID_REQUIRED",
-    "AFFILIATE_SETTLEMENT_APPROVED_COMMISSION_REQUIRED",
-    "AFFILIATE_SETTLEMENT_APPROVED_COMMISSION_INVALID",
-    "AFFILIATE_SETTLEMENT_FINAL_AMOUNT_REQUIRED",
-    "AFFILIATE_SETTLEMENT_FINAL_AMOUNT_INVALID",
-    "AFFILIATE_SETTLEMENT_CURRENCY_INVALID",
-    "AFFILIATE_SETTLEMENT_ADVICE_GENERATED_TIME_INVALID",
-    "AFFILIATE_SETTLEMENT_STATUS_UPDATED_TIME_INVALID",
-    "AFFILIATE_CONVERSION_PREVIEW_REQUIRED",
-    "AFFILIATE_CONVERSION_FILE_CHANGED",
-    "INVALID_AFFILIATE_SETTLEMENT_ID",
-    "INVALID_AFFILIATE_SETTLEMENT_STATUS",
-    "INVALID_AFFILIATE_SETTLEMENT_ITEM_STATUS",
-    
-];
 
-const notFoundErrors = [
-    "AFFILIATE_NETWORK_NOT_FOUND",
-    "AFFILIATE_PRODUCT_NOT_FOUND",
-    "AFFILIATE_CATEGORY_NOT_FOUND",
-    "AFFILIATE_ORDER_NOT_FOUND",
-    "AFFILIATE_CLICK_NOT_FOUND",
-    "CAROUSEL_NOT_FOUND",
-    "CATEGORY_NOT_FOUND",
-    "NETWORK_NOT_FOUND",
-    "CAROUSEL_PRODUCT_NOT_FOUND",
-    "AFFILIATE_APPLICATION_NOT_FOUND",
-    "AFFILIATE_SETTLEMENT_NOT_FOUND"
-];
+    const badRequestErrors = [
+        "INVALID_AFFILIATE_NETWORK_ID",
+        "INVALID_AFFILIATE_PRODUCT_ID",
+        "INVALID_AFFILIATE_CATEGORY_ID",
+        "INVALID_AFFILIATE_ORDER_ID",
+        "INVALID_AFFILIATE_CLICK_CODE",
+        "INVALID_ACTOR_USER_ID",
+        "INVALID_AFFILIATE_SYNC_TYPE",
+        "INVALID_PAGINATION_PAGE",
+        "INVALID_PAGINATION_LIMIT",
+        "INVALID_SYNC_STATUS",
+        "INVALID_SYNC_DATA_TYPE",
+        "INVALID_ORDER_ATTRIBUTION_STATUS",
+        "INVALID_ORDER_PAYMENT_STATUS",
+        "INVALID_ORDER_STATUS",
+        "INVALID_COMMISSION_EVENT_TYPE",
+        "INVALID_COMMISSION_STATUS",
+        "INVALID_COMMISSION_ORDER_ID",
+        "INVALID_SEARCH_KEYWORD",
+        "AFFILIATE_REPORT_EMPTY",
+        "AFFILIATE_NETWORK_REQUIRED",
+        "AFFILIATE_IMPORT_DATA_REQUIRED",
+        "AFFILIATE_IMPORT_TOO_MANY_ROWS",
+        "AFFILIATE_IMPORT_DUPLICATE_ROW",
+        "AFFILIATE_ORDER_IDENTIFIER_REQUIRED",
+        "INVALID_PRODUCT_TITLE",
+        "INVALID_PRODUCT_PRICE",
+        "INVALID_PRODUCT_CURRENCY",
+        "INVALID_PRODUCT_URL",
+        "INVALID_PRODUCT_STATUS",
+        "INVALID_PRODUCT_SOURCE_TYPE",
+        "INVALID_PRODUCT_TEXT_LENGTH",
+        "INVALID_PRODUCT_IMPORT_ROW",
+        "INVALID_PRODUCT_IMAGE_URL",
+        "INVALID_AFFILIATE_LINK",
+        "INVALID_FINAL_URL",
+        "INVALID_EXTERNAL_PRODUCT_ID",
+        "INVALID_EXTERNAL_SKU_ID",
+        "INVALID_CATEGORY_ID",
+        "INVALID_NETWORK_ID",
+        "AFFILIATE_SUB_ID_1_MISSING",
+        "AFFILIATE_CLICK_TIME_MISSING",
+        "AFFILIATE_CLICK_TIME_AMBIGUOUS",
+        "AFFILIATE_CONVERSION_TIME_MISSING",
+        "AFFILIATE_ORDER_PRODUCT_ID_MISSING",
+        "INVALID_AFFILIATE_PAYOUT",
+        "INVALID_AFFILIATE_PAYOUT_PRECISION",
+        "INVALID_AFFILIATE_COMMISSION_TOTAL",
+        "AFFILIATE_CATEGORY_INACTIVE",
+        "AFFILIATE_CATEGORY_AMBIGUOUS",
+        "INVALID_APPLICATION_STATUS",
+        "INVALID_APPLICATION_SEARCH",
+        "INVALID_APPLICATION_ID",
+        "INVALID_USER_ID",
+        "INVALID_APPLICATION_ADMIN_NOTE",
+        "APPLICATION_REJECTION_REASON_REQUIRED",
+        "INVALID_SYNC_DATE",
+        "INVALID_SYNC_DATE_RANGE",
+        "AFFILIATE_SETTLEMENT_REPORT_TYPE_REQUIRED",
+        "AFFILIATE_SETTLEMENT_REPORT_TYPE_INVALID",
+        "AFFILIATE_SETTLEMENT_HEADERS_INVALID",
+        "AFFILIATE_SETTLEMENT_IMPORT_DATA_REQUIRED",
+        "AFFILIATE_SETTLEMENT_IMPORT_TOO_MANY_ROWS",
+        "AFFILIATE_SETTLEMENT_ROW_INVALID",
+        "INVALID_AFFILIATE_HEADER_ROW",
+        "AFFILIATE_SETTLEMENT_FILE_HASH_INVALID",
+        "AFFILIATE_SETTLEMENT_PAYMENT_ADVICE_ID_REQUIRED",
+        "AFFILIATE_SETTLEMENT_APPROVED_COMMISSION_REQUIRED",
+        "AFFILIATE_SETTLEMENT_APPROVED_COMMISSION_INVALID",
+        "AFFILIATE_SETTLEMENT_FINAL_AMOUNT_REQUIRED",
+        "AFFILIATE_SETTLEMENT_FINAL_AMOUNT_INVALID",
+        "AFFILIATE_SETTLEMENT_CURRENCY_INVALID",
+        "AFFILIATE_SETTLEMENT_ADVICE_GENERATED_TIME_INVALID",
+        "AFFILIATE_SETTLEMENT_STATUS_UPDATED_TIME_INVALID",
+        "AFFILIATE_CONVERSION_PREVIEW_REQUIRED",
+        "AFFILIATE_CONVERSION_FILE_CHANGED",
+        "INVALID_AFFILIATE_SETTLEMENT_ID",
+        "INVALID_AFFILIATE_SETTLEMENT_STATUS",
+        "INVALID_AFFILIATE_SETTLEMENT_ITEM_STATUS"
+    ];
 
-const conflictErrors = [
-    "AFFILIATE_PRODUCT_ALREADY_EXISTS",
-    "AFFILIATE_PRODUCT_HAS_CLICKS",
-    "AFFILIATE_PRODUCT_HAS_ORDERS",
-    "CAROUSEL_SLUG_EXISTS",
-    "AFFILIATE_SUB_ID_1_MISMATCH",
-    "AFFILIATE_SUB_ID_3_MISMATCH",
-    "AFFILIATE_SUB_ID_4_MISMATCH",
-    "AFFILIATE_NETWORK_MISMATCH",
-    "AFFILIATE_PRODUCT_MISMATCH",
-    "AFFILIATE_SKU_MISMATCH",
-    "AFFILIATE_CLICK_TIME_INVALID",
-    "AFFILIATE_ORDER_ALREADY_ATTRIBUTED",
-    "AFFILIATE_CLICK_NOT_ELIGIBLE",
-    "AFFILIATE_ATTRIBUTION_NOT_VERIFIED",
-    "AFFILIATE_COMMISSION_NOT_CONFIRMED",
-    "UNSUPPORTED_AFFILIATE_CURRENCY",
-    "AFFILIATE_COMMISSION_EVENT_DUPLICATE",
-    "AFFILIATE_APPLICATION_NOT_PENDING",
-    "AFFILIATE_SETTLEMENT_FILE_ALREADY_IMPORTED",
-    "AFFILIATE_SETTLEMENT_ROW_DUPLICATE",
-    "AFFILIATE_SETTLEMENT_REPORT_TYPE_AMBIGUOUS"
-];
+    const notFoundErrors = [
+        "AFFILIATE_NETWORK_NOT_FOUND",
+        "AFFILIATE_PRODUCT_NOT_FOUND",
+        "AFFILIATE_CATEGORY_NOT_FOUND",
+        "AFFILIATE_ORDER_NOT_FOUND",
+        "AFFILIATE_CLICK_NOT_FOUND",
+        "CAROUSEL_NOT_FOUND",
+        "CATEGORY_NOT_FOUND",
+        "NETWORK_NOT_FOUND",
+        "CAROUSEL_PRODUCT_NOT_FOUND",
+        "AFFILIATE_APPLICATION_NOT_FOUND",
+        "AFFILIATE_SETTLEMENT_NOT_FOUND",
+        "AFFILIATE_ORDER_SETTLEMENT_NOT_FOUND",
+        "AFFILIATE_ORDER_SETTLEMENT_ITEM_NOT_FOUND"
+    ];
+
+    const conflictErrors = [
+        "AFFILIATE_PRODUCT_ALREADY_EXISTS",
+        "AFFILIATE_PRODUCT_HAS_CLICKS",
+        "AFFILIATE_PRODUCT_HAS_ORDERS",
+        "CAROUSEL_SLUG_EXISTS",
+        "AFFILIATE_SUB_ID_1_MISMATCH",
+        "AFFILIATE_SUB_ID_3_MISMATCH",
+        "AFFILIATE_SUB_ID_4_MISMATCH",
+        "AFFILIATE_NETWORK_MISMATCH",
+        "AFFILIATE_PRODUCT_MISMATCH",
+        "AFFILIATE_SKU_MISMATCH",
+        "AFFILIATE_CLICK_TIME_INVALID",
+        "AFFILIATE_ORDER_ALREADY_ATTRIBUTED",
+        "AFFILIATE_CLICK_NOT_ELIGIBLE",
+        "AFFILIATE_ATTRIBUTION_NOT_VERIFIED",
+        "AFFILIATE_COMMISSION_NOT_CONFIRMED",
+        "UNSUPPORTED_AFFILIATE_CURRENCY",
+        "AFFILIATE_COMMISSION_EVENT_DUPLICATE",
+        "AFFILIATE_APPLICATION_NOT_PENDING",
+        "AFFILIATE_SETTLEMENT_FILE_ALREADY_IMPORTED",
+        "AFFILIATE_SETTLEMENT_ROW_DUPLICATE",
+        "AFFILIATE_SETTLEMENT_REPORT_TYPE_AMBIGUOUS",
+
+        // Commission recovery.
+        "AFFILIATE_RECOVERY_RECONCILIATION_REQUIRED",
+
+        // Settlement proof and order-level reconciliation.
+        "AFFILIATE_ORDER_SETTLEMENT_NOT_CONFIRMED",
+        "AFFILIATE_ORDER_SETTLEMENT_AMBIGUOUS",
+        "AFFILIATE_ORDER_SETTLEMENT_CONFIRMATION_INVALID",
+        "AFFILIATE_ORDER_SETTLEMENT_PROOF_MISSING",
+        "AFFILIATE_ORDER_SETTLEMENT_ITEM_AMBIGUOUS",
+        "AFFILIATE_ORDER_SETTLEMENT_ITEM_NOT_MATCHED",
+        "AFFILIATE_ORDER_SETTLEMENT_AMOUNT_MISMATCH",
+        "AFFILIATE_ORDER_SETTLEMENT_CURRENCY_INVALID",
+        "AFFILIATE_ORDER_SETTLEMENT_ITEM_CURRENCY_INVALID",
+        "AFFILIATE_ORDER_SETTLEMENT_PAYOUT_INVALID",
+        "AFFILIATE_ORDER_SETTLEMENT_ITEM_AMOUNT_INVALID",
+
+        // Settlement confirmation actions.
+        "AFFILIATE_SETTLEMENT_ALREADY_CONFIRMED",
+        "AFFILIATE_SETTLEMENT_ALREADY_REJECTED",
+        "AFFILIATE_SETTLEMENT_CONFIRMATION_REQUIRED",
+        "AFFILIATE_SETTLEMENT_PROOF_REFERENCE_REQUIRED",
+        "AFFILIATE_SETTLEMENT_CONFIRMATION_NOTE_REQUIRED",
+        "AFFILIATE_SETTLEMENT_REJECTION_REASON_REQUIRED",
+        "AFFILIATE_SETTLEMENT_NOT_READY_FOR_CONFIRMATION"
+    ];
 
     let status = 500;
 
@@ -373,6 +401,7 @@ const conflictErrors = [
             : code
     });
 }
+
 
 async function getCommissionOrderContext(orderId) {
     const [rows] = await db.execute(
@@ -394,8 +423,7 @@ async function getCommissionOrderContext(orderId) {
             o.click_id,
             o.attribution_status,
             c.user_id AS attributed_user_id,
-            c.click_code,
-            c.attribution_status AS click_attribution_status
+            c.click_code
          FROM affiliate_orders o
          JOIN affiliate_networks n ON n.id = o.network_id
          LEFT JOIN affiliate_clicks c ON c.id = o.click_id
@@ -421,21 +449,21 @@ async function getCommissionOrderContext(orderId) {
         "cancelled",
         "canceled",
         "returned",
+        "refunded",
         "rejected",
         "invalid"
     ];
 
-    if (!order.click_id || !order.attributed_user_id) {
-        reasons.push("ORDER_ATTRIBUTION_MISSING");
+    // 1. Attribution: chỉ xác minh trạng thái của Order.
+    if (!o.click_id || !c.user_id) {
+        errors.push("AFFILIATE_ATTRIBUTION_CLICK_REQUIRED");
     }
 
-    if (
-        order.attribution_status !== "verified" ||
-        order.click_attribution_status !== "verified"
-    ) {
-        reasons.push("ORDER_ATTRIBUTION_NOT_VERIFIED");
+    if (o.attribution_status !== "verified") {
+        errors.push("AFFILIATE_ATTRIBUTION_NOT_VERIFIED");
     }
 
+    // 2. Điều kiện thanh toán và hiệu lực.
     if (paymentStatus !== "paid") {
         reasons.push("ORDER_PAYMENT_NOT_CONFIRMED");
     }
@@ -444,28 +472,151 @@ async function getCommissionOrderContext(orderId) {
         reasons.push("ORDER_VALIDITY_NOT_VALID");
     }
 
+    // 3. Không cấp Credits cho đơn đã kết thúc.
     if (terminalStatuses.includes(orderStatus) || order.returned_time) {
         reasons.push("ORDER_IS_TERMINAL");
     }
 
+    // 4. Tiền tệ và payout.
     if (currency !== "VND") {
         reasons.push("UNSUPPORTED_AFFILIATE_CURRENCY");
     }
 
     if (!/^\d+(?:\.0+)?$/.test(payout)) {
         reasons.push(
-            payout ? "INVALID_AFFILIATE_PAYOUT_PRECISION" : "INVALID_AFFILIATE_PAYOUT"
+            payout
+                ? "INVALID_AFFILIATE_PAYOUT_PRECISION"
+                : "INVALID_AFFILIATE_PAYOUT"
         );
+    }
+
+    // 5. Settlement chỉ được kiểm tra khi Order đã đủ điều kiện cơ bản.
+    let settlement = null;
+
+    if (
+        reasons.length === 0 &&
+        order.network_code === "lazada" &&
+        order.payment_advice_id
+    ) {
+        const [settlementRows] = await db.execute(
+            `SELECT
+                s.id,
+                s.network_id,
+                s.payment_advice_id,
+                s.currency,
+                s.status,
+                s.confirmed_by,
+                s.confirmed_at,
+                s.raw_data,
+                si.id AS settlement_item_id,
+                si.amount AS settlement_item_amount,
+                si.currency AS settlement_item_currency,
+                si.reconciliation_status
+             FROM affiliate_settlements s
+             LEFT JOIN affiliate_settlement_items si
+                ON si.settlement_id = s.id
+               AND si.order_id = ?
+             WHERE s.network_id = ?
+               AND s.payment_advice_id = ?
+               AND s.status = 'confirmed'
+             LIMIT 2`,
+            [
+                order.id,
+                order.network_id,
+                order.payment_advice_id
+            ]
+        );
+
+        if (!settlementRows.length) {
+            reasons.push("AFFILIATE_ORDER_SETTLEMENT_NOT_CONFIRMED");
+        } else if (settlementRows.length !== 1) {
+            reasons.push("AFFILIATE_ORDER_SETTLEMENT_AMBIGUOUS");
+        } else {
+            const row = settlementRows[0];
+
+            let rawData = {};
+
+            try {
+                rawData = typeof row.raw_data === "object"
+                    ? row.raw_data || {}
+                    : JSON.parse(row.raw_data || "{}");
+            } catch {
+                rawData = {};
+            }
+
+            const confirmation = rawData.actualPaymentConfirmation || {};
+
+            if (
+                String(row.currency || "").trim().toUpperCase() !== "VND" ||
+                !row.confirmed_by ||
+                !row.confirmed_at
+            ) {
+                reasons.push("AFFILIATE_ORDER_SETTLEMENT_CONFIRMATION_INVALID");
+            }
+
+            if (
+                confirmation.method !== "admin_manual_attestation" ||
+                !String(confirmation.proofReference || "").trim() ||
+                !String(confirmation.confirmationNote || "").trim() ||
+                !confirmation.confirmedBy ||
+                !confirmation.confirmedAt ||
+                String(confirmation.confirmedBy) !== String(row.confirmed_by)
+            ) {
+                reasons.push("AFFILIATE_ORDER_SETTLEMENT_PROOF_MISSING");
+            }
+
+            if (!row.settlement_item_id) {
+                reasons.push("AFFILIATE_ORDER_SETTLEMENT_ITEM_NOT_FOUND");
+            } else {
+                if (row.reconciliation_status !== "matched") {
+                    reasons.push("AFFILIATE_ORDER_SETTLEMENT_ITEM_NOT_MATCHED");
+                }
+
+                if (
+                    String(row.settlement_item_currency || "")
+                        .trim().toUpperCase() !== "VND"
+                ) {
+                    reasons.push("AFFILIATE_ORDER_SETTLEMENT_ITEM_CURRENCY_INVALID");
+                }
+
+                const itemAmount = String(
+                    row.settlement_item_amount ?? ""
+                ).trim();
+
+                if (!/^\d+(?:\.0+)?$/.test(itemAmount)) {
+                    reasons.push("AFFILIATE_ORDER_SETTLEMENT_ITEM_AMOUNT_INVALID");
+                } else if (
+                    BigInt(itemAmount.split(".")[0]) !== BigInt(payout)
+                ) {
+                    reasons.push("AFFILIATE_ORDER_SETTLEMENT_AMOUNT_MISMATCH");
+                }
+            }
+
+            settlement = {
+                id: row.id,
+                status: row.status,
+                settlementItemId: row.settlement_item_id || null,
+                actualPaymentConfirmed: false
+            };
+
+            if (reasons.length === 0) {
+                settlement.actualPaymentConfirmed = true;
+            }
+        }
+    } else if (reasons.length === 0) {
+        reasons.push("AFFILIATE_ORDER_SETTLEMENT_NOT_FOUND");
     }
 
     return {
         order,
+        settlement,
         eligibility: {
             eligible: reasons.length === 0,
             reasons
         }
     };
 }
+
 // =====================================================
 // PRODUCTS
 // =====================================================
@@ -2068,6 +2219,58 @@ router.get(
             return res.json({
                 success: true,
                 ...result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+
+/* =========================
+   SETTLEMENT CONFIRM / REJECT
+========================= */
+
+router.post(
+    "/settlements/:id/confirm",
+    requireContributorPermission("affiliate.manage"),
+    async (req, res) => {
+        try {
+            const result = await settlementService.confirmSettlement(
+                req.params.id,
+                {
+                    proofReference: req.body?.proofReference,
+                    confirmationNote: req.body?.confirmationNote
+                },
+                req.user.id
+            );
+
+            return res.json({
+                success: true,
+                message: "AFFILIATE_SETTLEMENT_CONFIRMED",
+                data: result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+router.post(
+    "/settlements/:id/reject",
+    requireContributorPermission("affiliate.manage"),
+    async (req, res) => {
+        try {
+            const result = await settlementService.rejectSettlement(
+                req.params.id,
+                req.body?.rejectionReason,
+                req.user.id
+            );
+
+            return res.json({
+                success: true,
+                message: "AFFILIATE_SETTLEMENT_REJECTED",
+                data: result
             });
         } catch (error) {
             return sendError(res, error);
