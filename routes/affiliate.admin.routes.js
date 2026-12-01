@@ -454,14 +454,15 @@ async function getCommissionOrderContext(orderId) {
         "invalid"
     ];
 
-    // 1. Attribution: chỉ xác minh trạng thái của Order.
-    if (!o.click_id || !c.user_id) {
-        errors.push("AFFILIATE_ATTRIBUTION_CLICK_REQUIRED");
-    }
 
-    if (o.attribution_status !== "verified") {
-        errors.push("AFFILIATE_ATTRIBUTION_NOT_VERIFIED");
-    }
+// 1. Attribution: xác minh trạng thái của Order.
+if (!order.click_id || !order.attributed_user_id) {
+    reasons.push("AFFILIATE_ATTRIBUTION_CLICK_REQUIRED");
+}
+
+if (order.attribution_status !== "verified") {
+    reasons.push("AFFILIATE_ATTRIBUTION_NOT_VERIFIED");
+}
 
     // 2. Điều kiện thanh toán và hiệu lực.
     if (paymentStatus !== "paid") {
@@ -586,7 +587,8 @@ async function getCommissionOrderContext(orderId) {
                 if (!/^\d+(?:\.0+)?$/.test(itemAmount)) {
                     reasons.push("AFFILIATE_ORDER_SETTLEMENT_ITEM_AMOUNT_INVALID");
                 } else if (
-                    BigInt(itemAmount.split(".")[0]) !== BigInt(payout)
+                    BigInt(itemAmount.split(".")[0]) !==
+                    BigInt(payout.split(".")[0])
                 ) {
                     reasons.push("AFFILIATE_ORDER_SETTLEMENT_AMOUNT_MISMATCH");
                 }
