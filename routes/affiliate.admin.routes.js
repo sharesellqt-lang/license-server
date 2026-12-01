@@ -326,6 +326,8 @@ function sendError(res, error) {
         "AFFILIATE_SETTLEMENT_STATUS_UPDATED_TIME_INVALID",
         "AFFILIATE_CONVERSION_PREVIEW_REQUIRED",
         "AFFILIATE_CONVERSION_FILE_CHANGED",
+        "INVALID_AFFILIATE_SETTLEMENT_ID",
+        "INVALID_AFFILIATE_SETTLEMENT_STATUS",
     ];
 
     const notFoundErrors = [
@@ -339,6 +341,7 @@ function sendError(res, error) {
         "NETWORK_NOT_FOUND",
         "CAROUSEL_PRODUCT_NOT_FOUND",
         "AFFILIATE_APPLICATION_NOT_FOUND",
+        "AFFILIATE_SETTLEMENT_NOT_FOUND",
     ];
 
     const conflictErrors = [
@@ -1720,4 +1723,59 @@ router.post(
         }
     }
 );
+
+
+// =====================================================
+// SETTLEMENT LIST & DETAIL
+// =====================================================
+
+// GET /settlements
+router.get(
+    "/settlements",
+    requireContributorPermission("affiliate.view"),
+    async (req, res) => {
+        try {
+            const result = await settlementService.getSettlements({
+                page: req.query.page,
+                limit: req.query.limit,
+                networkCode: req.query.networkCode || "lazada",
+                status: req.query.status,
+                search: req.query.search
+            });
+
+            return res.json({
+                success: true,
+                ...result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+// GET /settlements/:id
+router.get(
+    "/settlements/:id",
+    requireContributorPermission("affiliate.view"),
+    async (req, res) => {
+        try {
+            const settlementId = positiveId(
+                req.params.id,
+                "INVALID_AFFILIATE_SETTLEMENT_ID"
+            );
+
+            const result = await settlementService.getSettlementDetail(
+                settlementId
+            );
+
+            return res.json({
+                success: true,
+                ...result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
 module.exports = router;

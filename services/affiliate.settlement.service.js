@@ -1060,9 +1060,303 @@ async function reconcileSettlementImports(options = {}) {
 }
 
 
+async function getSettlements(options = {}) {
+    const page = Math.max(1, Number.parseInt(options.page, 10) || 1);
+    const limit = Math.min(
+        100,
+        Math.max(1, Number.parseInt(options.limit, 10) || 20)
+    );
+    const offset = (page - 1) * limit;
+
+    const conditions = [];
+    const params = [];
+
+    const networkCode = String(options.networkCode || "").trim();
+    const status = String(options.status || "").trim().toLowerCase();
+    const search = String(options.search || "").trim();
+
+    if (networkCode) {
+        conditions.push("n.code = ?");
+        params.push(networkCode);
+    }
+
+    if (status) {
+        const allowedStatuses = [
+            "imported",
+            "reconciling",
+            "confirmed",
+            "rejected"
+        ];
+
+        if (!allowedStatuses.includes(status)) {
+            throw new Error("INVALID_AFFILIATE_SETTLEMENT_STATUS");
+        }
+
+        conditions.push("s.status = ?");
+        params.push(status);
+    }
+
+    if (search) {
+        conditions.push(`(
+            s.payment_advice_id LIKE ?
+            OR s.payment_bill_period LIKE ?
+            OR s.payment_period LIKE ?
+            OR s.source_file_name LIKE ?
+        )`);
+
+        const keyword = `%${search}%`;
+        params.push(keyword, keyword, keyword, keyword);
+    }
+
+    const where = conditions.length
+        ? `WHERE ${conditions.join(" AND ")}`
+        : "";
+
+    const [rows] = await db.execute(
+        `SELECT
+            s.id,
+            s.network_id,
+            n.code AS network_code,
+            n.name AS network_name,
+            s.payment_advice_id,
+            s.payment_bill_period,
+            s.payment_period,
+            s.advice_generated_at,
+            s.status_updated_at,
+            s.source_payment_status,
+            s.invoice_status,
+            s.currency,
+            s.reported_amount,
+            s.final_amount,
+            s.matched_amount,
+            s.status,
+            s.source_file_name,
+            s.total_rows,
+            s.matched_rows,
+            s.unmatched_rows,
+            s.created_by,
+            s.confirmed_by,
+            s.confirmed_at,
+            s.rejected_by,
+            s.rejected_at,
+            s.created_at,
+            s.updated_at,
+            (
+                SELECT COUNT(*)
+                FROM affiliate_settlement_items si
+                WHERE si.settlement_id = s.id
+            ) AS item_count,
+            (
+                SELECT COUNT(*)
+                FROM affiliate_settlement_items si
+                WHERE si.settlement_id = s.id
+                  AND si.reconciliation_status = 'matched'
+            ) AS matched_item_count,
+            (
+                SELECT COUNT(*)
+                FROM affiliate_settlement_items si
+                WHERE si.settlement_id = s.id
+                  AND si.reconciliation_status IN ('pending', 'unmatched', 'conflict')
+            ) AS unresolved_item_count
+         FROM affiliate_settlements s
+         JOIN affiliate_networks n
+            ON n.id = s.network_id
+         ${where}
+         ORDER BY s.id DESC
+         LIMIT ? OFFSET ?`,
+        [...params, limit, offset]
+    );
+
+    const [countRows] = await db.execute(
+        `SELECT COUNT(*) AS total
+         FROM affiliate_settlements s
+         JOIN affiliate_networks n
+            ON n.id = s.network_id
+         ${where}`,
+        params
+    );
+
+    const [statRows] = await db.execute(
+        `SELECT
+            COUNT(*) AS total,
+            COALESCE(SUM(s.status = 'imported'), 0) AS imported,
+            COALESCE(SUM(s.status = 'reconciling'), 0) AS reconciling,
+            COALESCE(SUM(s.status = 'confirmed'), 0) AS confirmed,
+            COALESCE(SUM(s.status = 'rejected'), 0) AS rejected,
+            COALESCE(SUM(s.reported_amount), 0) AS reported_amount,
+            COALESCE(SUM(s.matched_amount), 0) AS matched_amount
+         FROM affiliate_settlements s
+         JOIN affiliate_networks n
+            ON n.id = s.network_id
+         ${where}`,
+        params
+    );
+
+    const stats = statRows[0] || {};
+
+    return {
+        settlements: rows,
+        statistics: {
+            total: Number(stats.total || 0),
+            imported: Number(stats.imported || 0),
+            reconciling: Number(stats.reconciling || 0),
+            confirmed: Number(stats.confirmed || 0),
+            rejected: Number(stats.rejected || 0),
+            reportedAmount: String(stats.reported_amount || "0"),
+            matchedAmount: String(stats.matched_amount || "0")
+        },
+        pagination: {
+            page,
+            limit,
+            total: Number(countRows[0]?.total || 0),
+            totalPages: Math.ceil(
+                Number(countRows[0]?.total || 0) / limit
+            )
+        }
+    };
+}
+
+async function getSettlementDetail(settlementId) {
+    const id = Number(settlementId);
+
+    if (!Number.isSafeInteger(id) || id <= 0) {
+        throw new Error("INVALID_AFFILIATE_SETTLEMENT_ID");
+    }
+
+    const [settlementRows] = await db.execute(
+        `SELECT
+            s.*,
+            n.code AS network_code,
+            n.name AS network_name,
+            (
+                SELECT COUNT(*)
+                FROM affiliate_settlement_items si
+                WHERE si.settlement_id = s.id
+            ) AS item_count
+         FROM affiliate_settlements s
+         JOIN affiliate_networks n
+            ON n.id = s.network_id
+         WHERE s.id = ?
+         LIMIT 1`,
+        [id]
+    );
+
+    if (!settlementRows.length) {
+        throw new Error("AFFILIATE_SETTLEMENT_NOT_FOUND");
+    }
+
+    const [reportRows] = await db.execute(
+        `SELECT
+            r.id,
+            r.import_id,
+            i.report_type,
+            i.source_file_name,
+            i.source_file_hash,
+            i.status AS import_status,
+            r.source_row_number,
+            r.payment_advice_id,
+            r.bill_cycle,
+            r.currency,
+            r.approved_commission,
+            r.payment_bill_period,
+            r.payment_status,
+            r.invoice_status,
+            r.final_amount,
+            r.payment_period,
+            r.advice_generated_at,
+            r.status_updated_at,
+            r.reconciliation_status,
+            r.reconciliation_note,
+            r.raw_data,
+            r.created_at,
+            r.updated_at
+         FROM affiliate_settlement_import_rows r
+         JOIN affiliate_settlement_imports i
+            ON i.id = r.import_id
+         WHERE r.payment_advice_id = ?
+           AND i.network_id = ?
+         ORDER BY
+            CASE r.report_type
+                WHEN 'payment_bill' THEN 1
+                WHEN 'payment_advice' THEN 2
+                ELSE 3
+            END,
+            r.id DESC`,
+        [
+            settlementRows[0].payment_advice_id,
+            settlementRows[0].network_id
+        ]
+    );
+
+    const [itemRows] = await db.execute(
+        `SELECT
+            si.id,
+            si.settlement_id,
+            si.order_id,
+            si.commission_id,
+            si.external_checkout_id,
+            si.external_sub_order_id,
+            si.sku_order_id,
+            si.product_external_id,
+            si.amount,
+            si.currency,
+            si.reconciliation_status,
+            si.reconciliation_note,
+            si.source_record_hash,
+            si.created_at,
+            si.updated_at,
+            o.product_name,
+            o.order_status,
+            o.conversion_time,
+            o.fulfilled_time,
+            o.payout AS order_payout,
+            o.payment_status AS order_payment_status,
+            o.payment_advice_id AS order_payment_advice_id,
+            o.payment_bill_period,
+            o.validity,
+            o.attribution_status,
+            o.sub_id_3,
+            o.click_id,
+            ac.user_id AS attributed_user_id
+         FROM affiliate_settlement_items si
+         LEFT JOIN affiliate_orders o
+            ON o.id = si.order_id
+         LEFT JOIN affiliate_clicks ac
+            ON ac.id = o.click_id
+         WHERE si.settlement_id = ?
+         ORDER BY si.id DESC`,
+        [id]
+    );
+
+    return {
+        settlement: settlementRows[0],
+        reports: reportRows,
+        items: itemRows,
+        summary: {
+            reportRows: reportRows.length,
+            totalItems: itemRows.length,
+            matchedItems: itemRows.filter(
+                row => row.reconciliation_status === "matched"
+            ).length,
+            pendingItems: itemRows.filter(
+                row => row.reconciliation_status === "pending"
+            ).length,
+            unmatchedItems: itemRows.filter(
+                row => row.reconciliation_status === "unmatched"
+            ).length,
+            conflictItems: itemRows.filter(
+                row => row.reconciliation_status === "conflict"
+            ).length
+        }
+    };
+}
+
+
 module.exports = {
     detectReportType,
     previewSettlementReport,
     importSettlementReport,
-    reconcileSettlementImports
+    reconcileSettlementImports,
+    getSettlements,
+    getSettlementDetail
 };
