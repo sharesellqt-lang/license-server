@@ -1060,6 +1060,696 @@ async function reconcileSettlementImports(options = {}) {
 }
 
 
+function normalizeSettlementStatus(value) {
+    return normalizeText(value)?.trim().toLowerCase() || null;
+}
+
+function buildOrderSettlementState(order, settlement) {
+    const errors = [];
+    const paymentStatus = normalizeSettlementStatus(order.payment_status);
+    const validity = normalizeSettlementStatus(order.validity);
+    const orderCurrency = normalizeCompareValue(order.currency);
+    const settlementCurrency = normalizeCompareValue(settlement.currency);
+
+    if (!order.payment_advice_id ||
+        normalizeCompareValue(order.payment_advice_id) !==
+        normalizeCompareValue(settlement.payment_advice_id)) {
+        errors.push("PAYMENT_ADVICE_ID_MISMATCH");
+    }
+
+    if (!orderCurrency || !settlementCurrency ||
+        orderCurrency !== settlementCurrency) {
+        errors.push("ORDER_SETTLEMENT_CURRENCY_MISMATCH");
+    }
+
+    let amount = "0.00";
+
+    try {
+        if (order.payout === null || order.payout === undefined ||
+            order.payout === "") {
+            errors.push("ORDER_SETTLEMENT_PAYOUT_MISSING");
+        } else {
+            amount = minorUnitsToDecimal(
+                decimalToMinorUnits(order.payout)
+            );
+        }
+    } catch {
+        errors.push("ORDER_SETTLEMENT_PAYOUT_INVALID");
+    }
+
+    if (errors.length) {
+        return {
+            status: "conflict",
+            amount,
+            note: errors.join(", "),
+            paymentStatus
+        };
+    }
+
+    if (
+        ["cancelled", "canceled", "returned", "rejected", "invalid"].includes(
+            normalizeSettlementStatus(order.order_status)
+        ) ||
+        ["cancelled", "canceled", "returned", "rejected", "invalid"].includes(validity)
+    ) {
+        return {
+            status: "conflict",
+            amount,
+            note: "ORDER_NOT_ELIGIBLE_FOR_SETTLEMENT",
+            paymentStatus
+        };
+    }
+
+    if (paymentStatus !== "paid") {
+        return {
+            status: "pending",
+            amount,
+            note: paymentStatus
+                ? "ORDER_LINKED_BUT_PAYMENT_NOT_CONFIRMED_IN_CONVERSION_REPORT"
+                : "ORDER_LINKED_BUT_PAYMENT_STATUS_MISSING",
+            paymentStatus
+        };
+    }
+
+    if (validity !== "valid") {
+        return {
+            status: "conflict",
+            amount,
+            note: "ORDER_PAYMENT_REPORTED_PAID_BUT_VALIDITY_NOT_VALID",
+            paymentStatus
+        };
+    }
+
+    return {
+        status: "matched",
+        amount,
+        note: "ORDER_LINKED_TO_PAYMENT_ADVICE_AND_CONVERSION_REPORT_RECORDS_ARE_CONSISTENT. ACTUAL_RECEIPT_NOT_CONFIRMED.",
+        paymentStatus
+    };
+}
+
+async function reconcileSettlementOrders(options = {}) {
+    const conn = await db.getConnection();
+
+    try {
+        await conn.beginTransaction();
+
+        const conditions = [
+            "s.status NOT IN ('confirmed', 'rejected')",
+            "o.payment_advice_id IS NOT NULL",
+            "TRIM(o.payment_advice_id) <> ''",
+            "o.payment_advice_id = s.payment_advice_id",
+            "o.network_id = s.network_id"
+        ];
+        const params = [];
+
+        const settlementId = options.settlementId
+            ? positiveSettlementId(options.settlementId)
+            : null;
+
+        const networkCode = normalizeText(options.networkCode);
+
+        if (settlementId) {
+            conditions.push("s.id = ?");
+            params.push(settlementId);
+        }
+
+        if (networkCode) {
+            conditions.push("n.code = ?");
+            params.push(networkCode.toLowerCase());
+        }
+
+        const [rows] = await conn.execute(
+            `SELECT
+                s.id AS settlement_id,
+                s.network_id AS settlement_network_id,
+                s.payment_advice_id AS settlement_payment_advice_id,
+                s.currency AS settlement_currency,
+                s.status AS settlement_status,
+                o.id AS order_id,
+                o.network_id AS order_network_id,
+                o.external_checkout_id,
+                o.external_sub_order_id,
+                o.sku_order_id,
+                o.product_external_id,
+                o.product_name,
+                o.payment_advice_id,
+                o.payment_status,
+                o.payment_bill_period,
+                o.currency,
+                o.payout,
+                o.validity,
+                o.order_status,
+                o.attribution_status,
+                o.updated_at AS order_updated_at
+             FROM affiliate_settlements s
+             INNER JOIN affiliate_networks n
+                ON n.id = s.network_id
+             INNER JOIN affiliate_orders o
+                ON o.network_id = s.network_id
+               AND o.payment_advice_id = s.payment_advice_id
+             WHERE ${conditions.join(" AND ")}
+             ORDER BY s.id ASC, o.id ASC
+             FOR UPDATE`,
+            params
+        );
+
+        let createdCount = 0;
+        let updatedCount = 0;
+        let matchedCount = 0;
+        let pendingCount = 0;
+        let conflictCount = 0;
+
+        for (const row of rows) {
+            const settlement = {
+                payment_advice_id: row.settlement_payment_advice_id,
+                currency: row.settlement_currency
+            };
+
+            const order = {
+                ...row,
+                payment_advice_id: row.payment_advice_id
+            };
+
+            const state = buildOrderSettlementState(order, settlement);
+
+            const sourceData = {
+                settlementId: row.settlement_id,
+                orderId: row.order_id,
+                networkId: row.order_network_id,
+                paymentAdviceId: row.payment_advice_id,
+                paymentStatus: row.payment_status,
+                paymentBillPeriod: row.payment_bill_period,
+                currency: row.currency,
+                payout: row.payout,
+                validity: row.validity,
+                orderStatus: row.order_status,
+                attributionStatus: row.attribution_status,
+                orderUpdatedAt: row.order_updated_at
+            };
+
+            const sourceRecordHash = sha256(
+                JSON.stringify(sourceData)
+            );
+
+            const [existingItems] = await conn.execute(
+                `SELECT id
+                 FROM affiliate_settlement_items
+                 WHERE settlement_id = ?
+                   AND order_id = ?
+                 LIMIT 1
+                 FOR UPDATE`,
+                [row.settlement_id, row.order_id]
+            );
+
+            if (existingItems.length) {
+                await conn.execute(
+                    `UPDATE affiliate_settlement_items
+                     SET commission_id = NULL,
+                         external_checkout_id = ?,
+                         external_sub_order_id = ?,
+                         sku_order_id = ?,
+                         product_external_id = ?,
+                         amount = ?,
+                         currency = ?,
+                         reconciliation_status = ?,
+                         reconciliation_note = ?,
+                         source_record_hash = ?,
+                         raw_data = ?,
+                         updated_at = NOW()
+                     WHERE id = ?`,
+                    [
+                        row.external_checkout_id,
+                        row.external_sub_order_id,
+                        row.sku_order_id,
+                        row.product_external_id,
+                        state.amount,
+                        row.currency || row.settlement_currency,
+                        state.status,
+                        state.note,
+                        sourceRecordHash,
+                        JSON.stringify({
+                            source: "affiliate_orders",
+                            sourceData,
+                            reconciliation: state,
+                            actualPaymentConfirmed: false
+                        }),
+                        existingItems[0].id
+                    ]
+                );
+
+                updatedCount++;
+            } else {
+                await conn.execute(
+                    `INSERT INTO affiliate_settlement_items (
+                        settlement_id,
+                        order_id,
+                        commission_id,
+                        external_checkout_id,
+                        external_sub_order_id,
+                        sku_order_id,
+                        product_external_id,
+                        amount,
+                        currency,
+                        reconciliation_status,
+                        reconciliation_note,
+                        source_record_hash,
+                        raw_data
+                    ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [
+                        row.settlement_id,
+                        row.order_id,
+                        row.external_checkout_id,
+                        row.external_sub_order_id,
+                        row.sku_order_id,
+                        row.product_external_id,
+                        state.amount,
+                        row.currency || row.settlement_currency,
+                        state.status,
+                        state.note,
+                        sourceRecordHash,
+                        JSON.stringify({
+                            source: "affiliate_orders",
+                            sourceData,
+                            reconciliation: state,
+                            actualPaymentConfirmed: false
+                        })
+                    ]
+                );
+
+                createdCount++;
+            }
+
+            if (state.status === "matched") matchedCount++;
+            else if (state.status === "pending") pendingCount++;
+            else conflictCount++;
+        }
+
+        await conn.commit();
+
+        return {
+            success: true,
+            processedCount: rows.length,
+            createdCount,
+            updatedCount,
+            matchedCount,
+            pendingCount,
+            conflictCount,
+            actualPaymentConfirmed: false,
+            affiliateCreditsIssued: false
+        };
+    } catch (error) {
+        await conn.rollback();
+        throw error;
+    } finally {
+        conn.release();
+    }
+}
+
+function positiveSettlementId(value) {
+    const id = String(value ?? "").trim();
+
+    if (!/^[1-9]\d*$/.test(id)) {
+        throw new Error("INVALID_AFFILIATE_SETTLEMENT_ID");
+    }
+
+    return id;
+}
+
+async function getSettlementOrderItems(settlementId, options = {}) {
+    const id = positiveSettlementId(settlementId);
+    const [settlementExists] = await db.execute(
+    `SELECT id
+     FROM affiliate_settlements
+     WHERE id = ?
+     LIMIT 1`,
+    [id]
+);
+
+if (!settlementExists.length) {
+    throw new Error("AFFILIATE_SETTLEMENT_NOT_FOUND");
+}
+    const page = Math.max(1, Number.parseInt(options.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(options.limit, 10) || 20));
+    const offset = (page - 1) * limit;
+
+    const status = normalizeSettlementStatus(options.status);
+    const allowedStatuses = ["pending", "matched", "unmatched", "conflict"];
+
+    if (status && !allowedStatuses.includes(status)) {
+        throw new Error("INVALID_AFFILIATE_SETTLEMENT_ITEM_STATUS");
+    }
+
+    const conditions = ["si.settlement_id = ?"];
+    const params = [id];
+
+    if (status) {
+        conditions.push("si.reconciliation_status = ?");
+        params.push(status);
+    }
+
+    const where = `WHERE ${conditions.join(" AND ")}`;
+
+    const [rows] = await db.execute(
+        `SELECT
+            si.id,
+            si.settlement_id,
+            si.order_id,
+            si.commission_id,
+            si.external_checkout_id,
+            si.external_sub_order_id,
+            si.sku_order_id,
+            si.product_external_id,
+            si.amount,
+            si.currency,
+            si.reconciliation_status,
+            si.reconciliation_note,
+            si.source_record_hash,
+            si.raw_data,
+            si.created_at,
+            si.updated_at,
+            o.product_name,
+            o.order_status,
+            o.payment_status,
+            o.payment_advice_id,
+            o.payment_bill_period,
+            o.payout AS expected_commission,
+            o.validity,
+            o.attribution_status,
+            o.click_id,
+            ac.user_id AS attributed_user_id
+         FROM affiliate_settlement_items si
+         LEFT JOIN affiliate_orders o ON o.id = si.order_id
+         LEFT JOIN affiliate_clicks ac ON ac.id = o.click_id
+         ${where}
+         ORDER BY si.id DESC
+         LIMIT ? OFFSET ?`,
+        [...params, limit, offset]
+    );
+
+    const [countRows] = await db.execute(
+        `SELECT COUNT(*) AS total
+         FROM affiliate_settlement_items si
+         ${where}`,
+        params
+    );
+
+    const total = Number(countRows[0]?.total || 0);
+
+    return {
+        items: rows,
+        pagination: {
+            page,
+            limit,
+            total,
+            totalPages: Math.ceil(total / limit)
+        }
+    };
+}
+
+async function getUnlinkedSettlementOrders(options = {}) {
+    const page = Math.max(1, Number.parseInt(options.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(options.limit, 10) || 20));
+    const offset = (page - 1) * limit;
+
+    const conditions = [];
+    const params = [];
+
+    const networkCode = normalizeText(options.networkCode);
+
+    if (networkCode) {
+        conditions.push("n.code = ?");
+        params.push(networkCode.toLowerCase());
+    }
+
+    conditions.push(`(
+        o.payment_advice_id IS NULL
+        OR TRIM(o.payment_advice_id) = ''
+        OR s.id IS NULL
+    )`);
+
+    const where = `WHERE ${conditions.join(" AND ")}`;
+
+    const [rows] = await db.execute(
+        `SELECT
+            o.id,
+            o.network_id,
+            n.code AS network_code,
+            o.external_checkout_id,
+            o.external_sub_order_id,
+            o.sku_order_id,
+            o.product_external_id,
+            o.product_name,
+            o.order_status,
+            o.conversion_time,
+            o.delivered_time,
+            o.payment_advice_id,
+            o.payment_bill_period,
+            o.payment_status,
+            o.currency,
+            o.payout,
+            o.validity,
+            o.attribution_status,
+            o.click_id,
+            ac.user_id AS attributed_user_id,
+            CASE
+                WHEN o.payment_advice_id IS NULL
+                  OR TRIM(o.payment_advice_id) = ''
+                THEN 'PAYMENT_ADVICE_ID_MISSING'
+                ELSE 'SETTLEMENT_NOT_FOUND'
+            END AS unresolved_reason
+         FROM affiliate_orders o
+         JOIN affiliate_networks n ON n.id = o.network_id
+         LEFT JOIN affiliate_settlements s
+            ON s.network_id = o.network_id
+           AND s.payment_advice_id = o.payment_advice_id
+         LEFT JOIN affiliate_clicks ac ON ac.id = o.click_id
+         ${where}
+         ORDER BY o.id DESC
+         LIMIT ? OFFSET ?`,
+        [...params, limit, offset]
+    );
+
+    const [countRows] = await db.execute(
+        `SELECT COUNT(*) AS total
+         FROM affiliate_orders o
+         JOIN affiliate_networks n ON n.id = o.network_id
+         LEFT JOIN affiliate_settlements s
+            ON s.network_id = o.network_id
+           AND s.payment_advice_id = o.payment_advice_id
+         ${where}`,
+        params
+    );
+
+    const [statRows] = await db.execute(
+        `SELECT
+            COUNT(*) AS total,
+            COALESCE(SUM(
+                o.payment_advice_id IS NULL OR TRIM(o.payment_advice_id) = ''
+            ), 0) AS missingAdviceId,
+            COALESCE(SUM(
+                o.payment_advice_id IS NOT NULL
+                AND TRIM(o.payment_advice_id) <> ''
+                AND s.id IS NULL
+            ), 0) AS settlementNotFound
+         FROM affiliate_orders o
+         JOIN affiliate_networks n ON n.id = o.network_id
+         LEFT JOIN affiliate_settlements s
+            ON s.network_id = o.network_id
+           AND s.payment_advice_id = o.payment_advice_id
+         ${where}`,
+        params
+    );
+
+    const total = Number(countRows[0]?.total || 0);
+    const stats = statRows[0] || {};
+
+    return {
+        orders: rows,
+        statistics: {
+            total: Number(stats.total || 0),
+            missingAdviceId: Number(stats.missingAdviceId || 0),
+            settlementNotFound: Number(stats.settlementNotFound || 0)
+        },
+        pagination: {
+            page,
+            limit,
+            total,
+            totalPages: Math.ceil(total / limit)
+        }
+    };
+}
+
+async function getSettlementOrderStatistics(options = {}) {
+    const networkCode = normalizeText(options.networkCode);
+    const params = [];
+    let networkCondition = "";
+
+    if (networkCode) {
+        networkCondition = "WHERE n.code = ?";
+        params.push(networkCode.toLowerCase());
+    }
+
+    const [itemRows] = await db.execute(
+        `SELECT
+            COUNT(*) AS totalItems,
+            COALESCE(SUM(si.reconciliation_status = 'matched'), 0) AS matchedItems,
+            COALESCE(SUM(si.reconciliation_status = 'pending'), 0) AS pendingItems,
+            COALESCE(SUM(si.reconciliation_status = 'unmatched'), 0) AS unmatchedItems,
+            COALESCE(SUM(si.reconciliation_status = 'conflict'), 0) AS conflictItems
+         FROM affiliate_settlement_items si
+         JOIN affiliate_settlements s ON s.id = si.settlement_id
+         JOIN affiliate_networks n ON n.id = s.network_id
+         ${networkCondition}`,
+        params
+    );
+
+    const [unlinkedRows] = await db.execute(
+        `SELECT COUNT(*) AS total
+         FROM affiliate_orders o
+         JOIN affiliate_networks n ON n.id = o.network_id
+         LEFT JOIN affiliate_settlements s
+            ON s.network_id = o.network_id
+           AND s.payment_advice_id = o.payment_advice_id
+         WHERE (
+            o.payment_advice_id IS NULL
+            OR TRIM(o.payment_advice_id) = ''
+            OR s.id IS NULL
+         )
+         ${networkCode ? "AND n.code = ?" : ""}`,
+        networkCode ? [networkCode.toLowerCase()] : []
+    );
+
+    const stats = itemRows[0] || {};
+
+    return {
+        totalItems: Number(stats.totalItems || 0),
+        matchedItems: Number(stats.matchedItems || 0),
+        pendingItems: Number(stats.pendingItems || 0),
+        unmatchedItems: Number(stats.unmatchedItems || 0),
+        conflictItems: Number(stats.conflictItems || 0),
+        unlinkedOrders: Number(unlinkedRows[0]?.total || 0),
+        actualPaymentConfirmed: false,
+        affiliateCreditsIssued: false
+    };
+}
+
+
+async function getSettlementOrders(options = {}) {
+    const page = Math.max(1, Number.parseInt(options.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(options.limit, 10) || 20));
+    const offset = (page - 1) * limit;
+
+    const conditions = [];
+    const params = [];
+
+    const networkCode = normalizeText(options.networkCode);
+    const status = normalizeSettlementStatus(options.status);
+    const settlementId = options.settlementId
+        ? positiveSettlementId(options.settlementId)
+        : null;
+    const search = normalizeText(options.search);
+
+    if (networkCode) {
+        conditions.push("n.code = ?");
+        params.push(networkCode.toLowerCase());
+    }
+
+    if (settlementId) {
+        conditions.push("si.settlement_id = ?");
+        params.push(settlementId);
+    }
+
+    if (status) {
+        if (!["pending", "matched", "unmatched", "conflict"].includes(status)) {
+            throw new Error("INVALID_AFFILIATE_SETTLEMENT_ITEM_STATUS");
+        }
+
+        conditions.push("si.reconciliation_status = ?");
+        params.push(status);
+    }
+
+    if (search) {
+        conditions.push(`(
+            CAST(si.order_id AS CHAR) LIKE ?
+            OR si.external_checkout_id LIKE ?
+            OR si.external_sub_order_id LIKE ?
+            OR si.sku_order_id LIKE ?
+            OR o.product_name LIKE ?
+            OR s.payment_advice_id LIKE ?
+        )`);
+
+        const keyword = `%${search}%`;
+        params.push(keyword, keyword, keyword, keyword, keyword, keyword);
+    }
+
+    const where = conditions.length
+        ? `WHERE ${conditions.join(" AND ")}`
+        : "";
+
+    const [rows] = await db.execute(
+        `SELECT
+            si.id,
+            si.settlement_id,
+            si.order_id,
+            si.commission_id,
+            si.external_checkout_id,
+            si.external_sub_order_id,
+            si.sku_order_id,
+            si.product_external_id,
+            si.amount,
+            si.currency,
+            si.reconciliation_status,
+            si.reconciliation_note,
+            si.created_at,
+            si.updated_at,
+            s.payment_advice_id,
+            s.payment_bill_period,
+            s.payment_period,
+            s.status AS settlement_status,
+            o.product_name,
+            o.order_status,
+            o.payment_status,
+            o.payout AS expected_commission,
+            o.validity,
+            o.attribution_status,
+            ac.user_id AS attributed_user_id
+         FROM affiliate_settlement_items si
+         JOIN affiliate_settlements s ON s.id = si.settlement_id
+         JOIN affiliate_networks n ON n.id = s.network_id
+         LEFT JOIN affiliate_orders o ON o.id = si.order_id
+         LEFT JOIN affiliate_clicks ac ON ac.id = o.click_id
+         ${where}
+         ORDER BY si.id DESC
+         LIMIT ? OFFSET ?`,
+        [...params, limit, offset]
+    );
+
+    const [countRows] = await db.execute(
+        `SELECT COUNT(*) AS total
+         FROM affiliate_settlement_items si
+         JOIN affiliate_settlements s ON s.id = si.settlement_id
+         JOIN affiliate_networks n ON n.id = s.network_id
+         LEFT JOIN affiliate_orders o ON o.id = si.order_id
+         ${where}`,
+        params
+    );
+
+    const total = Number(countRows[0]?.total || 0);
+
+    return {
+        items: rows,
+        pagination: {
+            page,
+            limit,
+            total,
+            totalPages: Math.ceil(total / limit)
+        },
+        statistics: await getSettlementOrderStatistics({ networkCode })
+    };
+}
+
+
 async function getSettlements(options = {}) {
     const page = Math.max(1, Number.parseInt(options.page, 10) || 1);
     const limit = Math.min(
@@ -1357,6 +2047,11 @@ module.exports = {
     previewSettlementReport,
     importSettlementReport,
     reconcileSettlementImports,
+    reconcileSettlementOrders,
+    getSettlementOrders,
+    getSettlementOrderItems,
+    getUnlinkedSettlementOrders,
+    getSettlementOrderStatistics,
     getSettlements,
     getSettlementDetail
 };

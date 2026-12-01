@@ -311,7 +311,8 @@ const badRequestErrors = [
     "AFFILIATE_CONVERSION_PREVIEW_REQUIRED",
     "AFFILIATE_CONVERSION_FILE_CHANGED",
     "INVALID_AFFILIATE_SETTLEMENT_ID",
-    "INVALID_AFFILIATE_SETTLEMENT_STATUS"
+    "INVALID_AFFILIATE_SETTLEMENT_STATUS",
+    "INVALID_AFFILIATE_SETTLEMENT_ITEM_STATUS",
 ];
 
 const notFoundErrors = [
@@ -1784,6 +1785,152 @@ router.post(
     }
 );
 
+
+// =====================================================
+// ORDER-LEVEL SETTLEMENT
+// =====================================================
+
+// POST /settlements/orders/reconcile
+router.post(
+    "/settlements/orders/reconcile",
+    requireContributorPermission("affiliate.sync"),
+    async (req, res) => {
+        try {
+            const body = req.body || {};
+
+            const settlementId = optionalPositiveId(
+                body.settlementId,
+                "INVALID_AFFILIATE_SETTLEMENT_ID"
+            );
+
+            const networkCode = optionalText(
+                body.networkCode || "lazada",
+                50,
+                "AFFILIATE_NETWORK_REQUIRED"
+            );
+
+            const result = await settlementService.reconcileSettlementOrders({
+                settlementId,
+                networkCode,
+                createdBy: req.user.id
+            });
+
+            return res.json({
+                success: true,
+                message: "Đã hoàn tất liên kết Order với Payment Advice. Kết quả này chưa xác nhận thanh toán thực nhận và chưa cấp Affiliate Credits.",
+                data: result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+// GET /settlements/orders
+router.get(
+    "/settlements/orders",
+    requireContributorPermission("affiliate.view"),
+    async (req, res) => {
+        try {
+            const { page, limit } = pagination(req.query);
+
+            const result = await settlementService.getSettlementOrders({
+                page,
+                limit,
+                networkCode: optionalText(
+                    req.query.networkCode || "lazada",
+                    50,
+                    "AFFILIATE_NETWORK_REQUIRED"
+                ),
+                settlementId: optionalPositiveId(
+                    req.query.settlementId,
+                    "INVALID_AFFILIATE_SETTLEMENT_ID"
+                ),
+                status: optionalEnum(
+                    req.query.status,
+                    ["pending", "matched", "unmatched", "conflict"],
+                    "INVALID_AFFILIATE_SETTLEMENT_ITEM_STATUS"
+                ),
+                search: optionalText(
+                    req.query.search,
+                    150,
+                    "INVALID_SEARCH_KEYWORD"
+                )
+            });
+
+            return res.json({
+                success: true,
+                ...result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+// GET /settlements/orders/unlinked
+router.get(
+    "/settlements/orders/unlinked",
+    requireContributorPermission("affiliate.view"),
+    async (req, res) => {
+        try {
+            const { page, limit } = pagination(req.query);
+
+            const result = await settlementService.getUnlinkedSettlementOrders({
+                page,
+                limit,
+                networkCode: optionalText(
+                    req.query.networkCode || "lazada",
+                    50,
+                    "AFFILIATE_NETWORK_REQUIRED"
+                )
+            });
+
+            return res.json({
+                success: true,
+                ...result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+// GET /settlements/:id/items
+router.get(
+    "/settlements/:id/items",
+    requireContributorPermission("affiliate.view"),
+    async (req, res) => {
+        try {
+            const settlementId = positiveId(
+                req.params.id,
+                "INVALID_AFFILIATE_SETTLEMENT_ID"
+            );
+
+            const { page, limit } = pagination(req.query);
+
+            const result = await settlementService.getSettlementOrderItems(
+                settlementId,
+                {
+                    page,
+                    limit,
+                    status: optionalEnum(
+                        req.query.status,
+                        ["pending", "matched", "unmatched", "conflict"],
+                        "INVALID_AFFILIATE_SETTLEMENT_ITEM_STATUS"
+                    )
+                }
+            );
+
+            return res.json({
+                success: true,
+                ...result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
 
 // =====================================================
 // SETTLEMENT LIST & DETAIL
