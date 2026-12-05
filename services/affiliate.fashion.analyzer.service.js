@@ -1,0 +1,334 @@
+"use strict";
+
+const ANALYZER_VERSION = "fashion-rules-1.0.0";
+
+const FIELD_NAMES = [
+    "garment_type",
+    "target_gender",
+    "fit_type",
+    "material",
+    "colors",
+    "styles",
+    "body_shapes",
+    "skin_tones",
+    "sizes",
+    "height_min_cm",
+    "height_max_cm",
+    "weight_min_kg",
+    "weight_max_kg"
+];
+
+function cleanText(value) {
+    return String(value || "")
+        .normalize("NFC")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+function includesAny(text, values) {
+    return values.some(value => text.includes(value));
+}
+
+function unique(values) {
+    return [...new Set(values.filter(Boolean))];
+}
+
+function analyzeProduct(product = {}) {
+    const title = cleanText(product.title);
+    const description = cleanText(
+        product.short_description ||
+        product.shortDescription ||
+        product.description
+    );
+
+    const category = cleanText(
+        product.category_name ||
+        product.category ||
+        product.categoryName
+    );
+
+    const text = `${title} ${category} ${description}`
+        .toLocaleLowerCase("vi");
+
+    const result = {
+        garment_type: null,
+        target_gender: null,
+        fit_type: null,
+        material: null,
+        colors: [],
+        styles: [],
+        body_shapes: [],
+        skin_tones: [],
+        sizes: [],
+        height_min_cm: null,
+        height_max_cm: null,
+        weight_min_kg: null,
+        weight_max_kg: null
+    };
+
+    const confidence = {};
+    const sources = {};
+
+    function setField(field, value, score, source = "rule") {
+        if (
+            value === null ||
+            value === undefined ||
+            value === "" ||
+            (Array.isArray(value) && !value.length)
+        ) {
+            return;
+        }
+
+        result[field] = value;
+        confidence[field] = score;
+        sources[field] = source;
+    }
+
+    // -----------------------------------------------------
+    // GARMENT TYPE
+    // -----------------------------------------------------
+
+    const garmentRules = [
+        {
+            type: "baseball_cap",
+            terms: ["baseball cap", "mũ lưỡi trai", "non luoi trai"]
+        },
+        {
+            type: "t_shirt",
+            terms: ["t-shirt", "áo thun", "ao thun", "áo phông"]
+        },
+        {
+            type: "shirt",
+            terms: ["sơ mi", "so mi", "shirt"]
+        },
+        {
+            type: "hoodie",
+            terms: ["hoodie", "áo hoodie"]
+        },
+        {
+            type: "jacket",
+            terms: ["jacket", "áo khoác", "ao khoac"]
+        },
+        {
+            type: "trousers",
+            terms: ["quần dài", "quan dai", "trousers"]
+        },
+        {
+            type: "jeans",
+            terms: ["jeans", "quần jean", "quan jean"]
+        },
+        {
+            type: "shorts",
+            terms: ["quần short", "quan short", "shorts"]
+        },
+        {
+            type: "dress",
+            terms: ["váy", "đầm", "dress"]
+        },
+        {
+            type: "skirt",
+            terms: ["chân váy", "chan vay", "skirt"]
+        },
+        {
+            type: "shoes",
+            terms: ["giày", "giay", "sneaker", "shoes"]
+        },
+        {
+            type: "sandals",
+            terms: ["sandal", "dép", "dep"]
+        },
+        {
+            type: "bag",
+            terms: ["túi xách", "tui xach", "handbag", "backpack", "ba lô"]
+        }
+    ];
+
+    for (const rule of garmentRules) {
+        if (includesAny(text, rule.terms)) {
+            setField("garment_type", rule.type, 0.85);
+            break;
+        }
+    }
+
+    // -----------------------------------------------------
+    // TARGET GENDER
+    // -----------------------------------------------------
+
+    if (
+        includesAny(text, [
+            "unisex",
+            "nam nữ",
+            "nam va nu",
+            "cả nam và nữ"
+        ])
+    ) {
+        setField("target_gender", "unisex", 0.9);
+    } else if (
+        includesAny(text, [
+            "nữ",
+            "nu ",
+            "women",
+            "woman",
+            "ladies",
+            "female"
+        ])
+    ) {
+        setField("target_gender", "female", 0.8);
+    } else if (
+        includesAny(text, [
+            "nam",
+            "men",
+            "man",
+            "male"
+        ])
+    ) {
+        setField("target_gender", "male", 0.8);
+    }
+
+    // -----------------------------------------------------
+    // FIT TYPE
+    // -----------------------------------------------------
+
+    const fitRules = [
+        ["oversized", ["oversize", "oversized", "form rộng", "form rong"]],
+        ["slim", ["slim fit", "ôm body", "om body", "slim"]],
+        ["regular", ["regular fit", "form thường", "form thuong"]]
+    ];
+
+    for (const [fit, terms] of fitRules) {
+        if (includesAny(text, terms)) {
+            setField("fit_type", fit, 0.85);
+            break;
+        }
+    }
+
+    // -----------------------------------------------------
+    // MATERIAL
+    // Chỉ lấy khi mô tả nêu rõ chất liệu.
+    // -----------------------------------------------------
+
+    const materialRules = [
+        ["cotton", ["cotton", "100% cotton", "vải cotton"]],
+        ["polyester", ["polyester", "poly"]],
+        ["linen", ["linen", "vải lanh"]],
+        ["denim", ["denim", "vải jean"]],
+        ["leather", ["da thật", "leather"]],
+        ["wool", ["wool", "len"]],
+        ["silk", ["silk", "lụa", "lua"]]
+    ];
+
+    for (const [material, terms] of materialRules) {
+        if (includesAny(text, terms)) {
+            setField("material", material, 0.8);
+            break;
+        }
+    }
+
+    // -----------------------------------------------------
+    // COLORS
+    // -----------------------------------------------------
+
+    const colorRules = [
+        ["black", ["màu đen", "đen", "black"]],
+        ["white", ["màu trắng", "trắng", "white"]],
+        ["gray", ["màu xám", "xám", "grey", "gray"]],
+        ["red", ["màu đỏ", "đỏ", "red"]],
+        ["blue", ["màu xanh dương", "xanh dương", "navy", "blue"]],
+        ["green", ["màu xanh lá", "xanh lá", "green"]],
+        ["yellow", ["màu vàng", "vàng", "yellow"]],
+        ["pink", ["màu hồng", "hồng", "pink"]],
+        ["brown", ["màu nâu", "nâu", "brown"]],
+        ["beige", ["beige", "màu be"]]
+    ];
+
+    const colors = [];
+
+    for (const [color, terms] of colorRules) {
+        if (includesAny(text, terms)) {
+            colors.push(color);
+        }
+    }
+
+    if (colors.length) {
+        setField("colors", unique(colors), 0.75);
+    }
+
+    // -----------------------------------------------------
+    // STYLE
+    // -----------------------------------------------------
+
+    const styleRules = [
+        ["sport", ["thể thao", "the thao", "sport", "sportswear"]],
+        ["casual", ["casual", "hằng ngày", "hang ngay"]],
+        ["office", ["công sở", "cong so", "office"]],
+        ["streetwear", ["streetwear", "đường phố", "duong pho"]],
+        ["minimalist", ["minimalist", "tối giản", "toi gian"]],
+        ["elegant", ["thanh lịch", "thanh lich", "elegant"]],
+        ["vintage", ["vintage", "retro"]]
+    ];
+
+    const styles = [];
+
+    for (const [style, terms] of styleRules) {
+        if (includesAny(text, terms)) {
+            styles.push(style);
+        }
+    }
+
+    if (styles.length) {
+        setField("styles", unique(styles), 0.7);
+    }
+
+    // -----------------------------------------------------
+    // SIZES
+    // -----------------------------------------------------
+
+    const sizeMatches = [
+        ...text.matchAll(/(?:size\s*)?(xxs|xs|s|m|l|xl|xxl|xxxl)\b/gi)
+    ];
+
+    const sizes = unique(
+        sizeMatches.map(match => match[1].toUpperCase())
+    );
+
+    if (sizes.length) {
+        setField("sizes", sizes, 0.8);
+    }
+
+    // Không tự suy ra body_shapes, skin_tones, chiều cao
+    // hoặc cân nặng khi dữ liệu nguồn không có thông tin.
+
+    const knownFields = FIELD_NAMES.filter(field => {
+        const value = result[field];
+
+        return value !== null &&
+            value !== undefined &&
+            value !== "" &&
+            (!Array.isArray(value) || value.length > 0);
+    });
+
+    const scores = knownFields.map(field => confidence[field] || 0);
+
+    const confidenceScore = scores.length
+        ? Math.round(
+            scores.reduce((sum, value) => sum + value, 0) /
+            scores.length * 100
+        )
+        : 0;
+
+    return {
+        result,
+        field_sources: sources,
+        field_confidence: confidence,
+        confidence_score: confidenceScore,
+        analyzer_version: ANALYZER_VERSION,
+        analysis_status: knownFields.length ? "partial" : "completed",
+        review_status: knownFields.length ? "needs_review" : "not_reviewed"
+    };
+}
+
+module.exports = {
+    ANALYZER_VERSION,
+    FIELD_NAMES,
+    analyzeProduct
+};

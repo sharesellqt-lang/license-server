@@ -3,6 +3,7 @@
 
 const db = require("../db");
 const productService = require("./affiliate.product.service");
+const fashionService = require("./affiliate.fashion.service");
 
 const MAX_IMPORT_ROWS = 2000;
 
@@ -1364,6 +1365,7 @@ async function finishSyncLog(syncId, data) {
 // COMMIT
 // =====================================================
 
+
 async function commitProductsImport(rows, options = {}) {
     if (!Array.isArray(rows) || !rows.length) {
         throw new Error("AFFILIATE_IMPORT_DATA_REQUIRED");
@@ -1383,7 +1385,6 @@ async function commitProductsImport(rows, options = {}) {
         options.networkCode || options.networkId || "lazada"
     );
 
-    // Kiểm tra category mặc định trước khi tạo Sync Log.
     const categories = await loadImportCategories();
 
     const defaultCategory = validateDefaultCategory(
@@ -1419,6 +1420,24 @@ async function commitProductsImport(rows, options = {}) {
 
     const seen = new Set();
 
+    // Enqueue độc lập sau khi từng sản phẩm commit thành công.
+    async function enqueueFashionSafely(productId) {
+        if (!productId) return;
+
+        try {
+            await fashionService.enqueueAnalysisJob(productId);
+        } catch (fashionError) {
+            // Không làm thất bại dòng import vì lỗi Fashion.
+            console.warn(
+                "[AFFILIATE FASHION] ENQUEUE FAILED",
+                {
+                    productId,
+                    error: fashionError.message || String(fashionError)
+                }
+            );
+        }
+    }
+
     try {
         for (let index = 0; index < rows.length; index++) {
             let conn = null;
@@ -1443,10 +1462,6 @@ async function commitProductsImport(rows, options = {}) {
                 await conn.beginTransaction();
                 transactionStarted = true;
 
-                /*
-                 * Tra cứu sản phẩm sau khi đã mở transaction.
-                 * FOR UPDATE giúp khóa bản ghi hiện tại trong lúc cập nhật.
-                 */
                 const existing = await findExistingProduct(
                     network.id,
                     product,
@@ -1456,15 +1471,10 @@ async function commitProductsImport(rows, options = {}) {
 
                 validateProductData(product, Boolean(existing));
 
-                /*
-                 * Đánh dấu identity sau khi kiểm tra trùng và trước xử lý.
-                 * Nếu ghi DB thất bại, dòng tiếp theo cùng identity vẫn
-                 * được xem là dòng trùng trong cùng file import.
-                 */
                 seen.add(identity);
 
-                // Luôn tải danh mục mới trong transaction.
-                const currentCategories = await refreshImportCategories(conn);
+                const currentCategories =
+                    await refreshImportCategories(conn);
 
                 const currentDefaultCategory =
                     options.categoryId !== undefined &&
@@ -1501,6 +1511,10 @@ async function commitProductsImport(rows, options = {}) {
                     );
                 }
 
+                // =========================================
+                // UPDATE EXISTING PRODUCT
+                // =========================================
+
                 if (existing) {
                     const updateData = {};
 
@@ -1516,7 +1530,10 @@ async function commitProductsImport(rows, options = {}) {
 
                     for (const field of updateFields) {
                         if (
-                            Object.prototype.hasOwnProperty.call(product, field) &&
+                            Object.prototype.hasOwnProperty.call(
+                                product,
+                                field
+                            ) &&
                             product[field] !== null &&
                             product[field] !== undefined &&
                             product[field] !== ""
@@ -1525,13 +1542,12 @@ async function commitProductsImport(rows, options = {}) {
                         }
                     }
 
-                    // CSV hoặc default mới được phép thay category.
-                    // Nếu không có hai nguồn này thì giữ category hiện tại.
                     if (
                         categoryInfo.categorySource === "file" ||
                         categoryInfo.categorySource === "default"
                     ) {
-                        updateData.categoryId = categoryInfo.categoryId;
+                        updateData.categoryId =
+                            categoryInfo.categoryId;
                     }
 
                     if (Object.keys(updateData).length) {
@@ -1547,17 +1563,22 @@ async function commitProductsImport(rows, options = {}) {
                         transactionStarted = false;
 
                         result.summary.updated++;
+
+                        // Chỉ enqueue sau khi UPDATE đã commit.
+                        await enqueueFashionSafely(existing.id);
+
                     } else {
                         await conn.rollback();
                         transactionStarted = false;
 
                         result.summary.skipped++;
                     }
+
                 } else {
-                    /*
-                     * Kiểm tra product_id đã có SKU khác chưa.
-                     * Truy vấn trong transaction để phân biệt newSku/newProduct.
-                     */
+                    // =====================================
+                    // CREATE NEW PRODUCT / SKU
+                    // =====================================
+
                     const [productRows] = await conn.execute(
                         `SELECT id
                          FROM affiliate_products
@@ -1571,18 +1592,26 @@ async function commitProductsImport(rows, options = {}) {
                         ]
                     );
 
-                    await productService.createProduct(
-                        {
-                            ...product,
-                            currency: product.currency || "VND",
-                            networkId: network.id,
-                            sourceType: "import",
-                            status: options.defaultStatus || "draft",
-                            categoryId: categoryInfo.categoryId
-                        },
-                        options.createdBy,
-                        options.audit || {},
-                        { connection: conn }
+                    const createdProduct =
+                        await productService.createProduct(
+                            {
+                                ...product,
+                                currency: product.currency || "VND",
+                                networkId: network.id,
+                                sourceType: "import",
+                                status: options.defaultStatus || "draft",
+                                categoryId: categoryInfo.categoryId
+                            },
+                            options.createdBy,
+                            options.audit || {},
+                            { connection: conn }
+                        );
+
+                    const fashionProductId = Number(
+                        createdProduct?.id ||
+                        createdProduct?.product?.id ||
+                        createdProduct?.data?.id ||
+                        0
                     );
 
                     await conn.commit();
@@ -1593,7 +1622,11 @@ async function commitProductsImport(rows, options = {}) {
                     } else {
                         result.summary.newProducts++;
                     }
+
+                    // Chỉ enqueue sau khi CREATE đã commit.
+                    await enqueueFashionSafely(fashionProductId);
                 }
+
             } catch (error) {
                 if (conn && transactionStarted) {
                     try {
@@ -1613,8 +1646,10 @@ async function commitProductsImport(rows, options = {}) {
                     code:
                         error.message === "AFFILIATE_PRODUCT_ALREADY_EXISTS"
                             ? "AFFILIATE_IMPORT_DUPLICATE_PRODUCT"
-                            : error.message || "AFFILIATE_IMPORT_ROW_FAILED"
+                            : error.message ||
+                                "AFFILIATE_IMPORT_ROW_FAILED"
                 });
+
             } finally {
                 if (conn) {
                     conn.release();
@@ -1646,6 +1681,7 @@ async function commitProductsImport(rows, options = {}) {
         });
 
         return result;
+
     } catch (error) {
         try {
             await finishSyncLog(syncId, {
@@ -1657,7 +1693,8 @@ async function commitProductsImport(rows, options = {}) {
                 ).slice(0, 5000)
             });
         } catch (logError) {
-            error.syncLogError = logError.message || String(logError);
+            error.syncLogError =
+                logError.message || String(logError);
         }
 
         throw error;

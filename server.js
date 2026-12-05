@@ -84,11 +84,14 @@ app.use("/api/marketplace", require("./routes/marketplace.routes"));
 app.use("/api/marketplace/admin", require("./routes/marketplace.admin.routes"));
 app.use("/api/marketplace", require("./routes/marketplace.payment.routes"));
 app.use("/api/marketplace/admin", require("./routes/marketplace.payment.admin.routes"));
+app.use("/api/affiliate/fashion", require("./routes/affiliate.fashion.routes"));
 app.use("/api/affiliate/carousels", require("./routes/affiliate.carousel.public.routes"));
+app.use("/api/affiliate/admin/fashion", require("./routes/affiliate.fashion.admin.routes"));
 app.use("/api/affiliate", require("./routes/affiliate.routes"));
 app.use("/api/affiliate/admin", require("./routes/affiliate.admin.routes"));
 app.use("/api/stock-data", require("./routes/stock-data.routes"));
 app.use("/api/marketplace/admin", require("./routes/marketplace.payout.admin.routes"));
+require("./services/affiliate.fashion.worker").start();
 
 app.get("/api/airdrop-test", (req, res) => {
     console.log("AIRDROP TEST HIT");
