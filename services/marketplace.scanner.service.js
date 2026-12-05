@@ -131,11 +131,48 @@ async function heartbeat(scannerId, data = {}) {
 }
 
 // ========================================
-// RECOVER EXPIRED JOBS
-// Chỉ xử lý job đang processing đã hết lease.
-// Không để generation cũ ghi đè trạng thái mới.
+// DELIVERY FILE RELATION
+//
+// Product file:
+//   marketplace_product_files
+//
+// Delivery file:
+//   marketplace_delivery_files.product_file_id
+//       -> marketplace_product_files.id
+//
+// Version file:
+//   marketplace_delivery_version_files.storage_key
+//       = marketplace_product_files.storage_key
+//
+// Delivery file được phép quét kể cả khi file sản phẩm
+// gốc đã inactive, miễn còn liên kết delivery hợp lệ.
 // ========================================
 
+const VALID_FILE_SOURCE_SQL = `
+    EXISTS (
+        SELECT 1
+        FROM marketplace_product_files pf
+        WHERE pf.storage_key = j.storage_key
+          AND pf.storage_provider IN ('local', 'r2')
+          AND (
+              pf.is_active = 1
+              OR EXISTS (
+                  SELECT 1
+                  FROM marketplace_delivery_files df
+                  INNER JOIN marketplace_delivery_versions dv
+                      ON dv.delivery_id = df.delivery_id
+                  INNER JOIN marketplace_delivery_version_files vf
+                      ON vf.version_id = dv.id
+                     AND vf.storage_key = pf.storage_key
+                  WHERE df.product_file_id = pf.id
+              )
+          )
+    )
+`;
+
+// ========================================
+// RECOVER EXPIRED JOBS
+// ========================================
 async function recoverExpiredJobs(conn) {
     const [expiredJobs] = await conn.execute(
         `SELECT id, storage_key, scan_generation,
@@ -159,11 +196,11 @@ async function recoverExpiredJobs(conn) {
                      scanner_id = NULL,
                      completed_at = NOW(),
                      lease_expires_at = NULL,
-                     available_at = DATE_ADD(NOW(), INTERVAL ? MINUTE),
+                     available_at = NOW(),
                      last_error_code = 'MAX_ATTEMPTS_EXCEEDED'
                  WHERE id = ?
                    AND status = 'processing'`,
-                [RETRY_DELAY_MINUTES, job.id]
+                [job.id]
             );
 
             await conn.execute(
@@ -187,7 +224,9 @@ async function recoverExpiredJobs(conn) {
                      scanner_id = NULL,
                      started_at = NULL,
                      lease_expires_at = NULL,
-                     available_at = DATE_ADD(NOW(), INTERVAL ? MINUTE),
+                     available_at = DATE_ADD(
+                         NOW(), INTERVAL ? MINUTE
+                     ),
                      last_error_code = 'WORKER_LEASE_EXPIRED'
                  WHERE id = ?
                    AND status = 'processing'`,
@@ -197,13 +236,14 @@ async function recoverExpiredJobs(conn) {
     }
 }
 
-
 // ========================================
 // CLAIM JOB
-// Khóa scanner trước để serialize claim
-// từ cùng một Worker.
+//
+// Chỉ claim queued.
+// Không claim failed.
+// Không reset attempts.
+// Không claim file inactive không có delivery.
 // ========================================
-
 async function claimJob(scannerId) {
     const conn = await db.getConnection();
 
@@ -242,27 +282,23 @@ async function claimJob(scannerId) {
             return null;
         }
 
-        // Ưu tiên job mới và job đang chờ.
-        // Job failed chỉ được lấy lại sau khi không còn
-        // job queued đủ điều kiện.
         const [jobs] = await conn.execute(
-            `SELECT id, storage_key, scan_generation, status
-             FROM marketplace_file_scan_jobs
-             WHERE (
-                    status = 'queued'
-                    AND attempts < max_attempts
-                    AND available_at <= NOW()
-                   )
-                OR (
-                    status = 'failed'
-                    AND available_at <= NOW()
-                   )
+            `SELECT
+                j.id,
+                j.storage_key,
+                j.scan_generation,
+                j.status
+             FROM marketplace_file_scan_jobs j
+             WHERE j.status = 'queued'
+               AND j.attempts < j.max_attempts
+               AND j.available_at <= NOW()
+               AND ${VALID_FILE_SOURCE_SQL}
              ORDER BY
-                CASE WHEN status = 'queued' THEN 0 ELSE 1 END ASC,
-                available_at ASC,
-                id ASC
+                j.available_at ASC,
+                j.id ASC
              LIMIT 1
-             FOR UPDATE`
+             FOR UPDATE`,
+            []
         );
 
         if (!jobs.length) {
@@ -271,27 +307,25 @@ async function claimJob(scannerId) {
         }
 
         const job = jobs[0];
-        const isRetryAfterFailure = job.status === "failed";
 
         const [claimed] = await conn.execute(
             `UPDATE marketplace_file_scan_jobs
              SET status = 'processing',
                  scanner_id = ?,
-                 attempts = CASE
-                     WHEN status = 'failed' THEN 1
-                     ELSE attempts + 1
-                 END,
+                 attempts = attempts + 1,
                  started_at = NOW(),
                  completed_at = NULL,
-                 lease_expires_at = DATE_ADD(NOW(), INTERVAL ? MINUTE),
+                 lease_expires_at = DATE_ADD(
+                     NOW(), INTERVAL ? MINUTE
+                 ),
                  last_error_code = NULL
              WHERE id = ?
-               AND status = ?`,
+               AND status = 'queued'
+               AND attempts < max_attempts`,
             [
                 scannerId,
                 LEASE_MINUTES,
-                job.id,
-                job.status
+                job.id
             ]
         );
 
@@ -300,13 +334,22 @@ async function claimJob(scannerId) {
         }
 
         await conn.execute(
-            `UPDATE marketplace_file_scans
-             SET scan_status = 'pending',
-                 scan_attempts = scan_attempts + 1,
-                 scan_started_at = NOW(),
-                 last_error_code = NULL
-             WHERE storage_key = ?`,
-            [job.storage_key]
+            `UPDATE marketplace_file_scans s
+             SET s.scan_status = 'pending',
+                 s.scan_attempts = s.scan_attempts + 1,
+                 s.scan_started_at = NOW(),
+                 s.last_error_code = NULL
+             WHERE s.storage_key = ?
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM marketplace_file_scan_jobs newer
+                   WHERE newer.storage_key = s.storage_key
+                     AND newer.scan_generation > ?
+               )`,
+            [
+                job.storage_key,
+                job.scan_generation
+            ]
         );
 
         await conn.execute(
@@ -338,12 +381,13 @@ async function claimJob(scannerId) {
 
 // ========================================
 // RENEW JOB LEASE
-// Worker nên gia hạn định kỳ khi đang quét.
 // ========================================
 async function renewJob(scannerId, jobId) {
     const [result] = await db.execute(
         `UPDATE marketplace_file_scan_jobs
-         SET lease_expires_at = DATE_ADD(NOW(), INTERVAL ? MINUTE)
+         SET lease_expires_at = DATE_ADD(
+             NOW(), INTERVAL ? MINUTE
+         )
          WHERE id = ?
            AND scanner_id = ?
            AND status = 'processing'
@@ -363,9 +407,12 @@ async function renewJob(scannerId, jobId) {
 
 // ========================================
 // GET JOB FILE
+//
+// Provider được lấy từ product file gốc.
+// Không sử dụng provider mặc định của server.
 // ========================================
 async function getJobFile(scannerId, jobId) {
-    const [rows] = await db.execute(
+    const [jobRows] = await db.execute(
         `SELECT storage_key
          FROM marketplace_file_scan_jobs
          WHERE id = ?
@@ -376,26 +423,55 @@ async function getJobFile(scannerId, jobId) {
         [jobId, scannerId]
     );
 
-    if (!rows.length) {
+    if (!jobRows.length) {
         throw new Error("SCAN_JOB_NOT_AVAILABLE");
     }
 
-    return storageService.getObjectStream(rows[0].storage_key);
+    const storageKey = jobRows[0].storage_key;
+
+    const [providerRows] = await db.execute(
+        `SELECT DISTINCT pf.storage_provider
+         FROM marketplace_product_files pf
+         WHERE pf.storage_key = ?
+           AND (
+               pf.is_active = 1
+               OR EXISTS (
+                   SELECT 1
+                   FROM marketplace_delivery_files df
+                   INNER JOIN marketplace_delivery_versions dv
+                       ON dv.delivery_id = df.delivery_id
+                   INNER JOIN marketplace_delivery_version_files vf
+                       ON vf.version_id = dv.id
+                      AND vf.storage_key = pf.storage_key
+                   WHERE df.product_file_id = pf.id
+               )
+           )`,
+        [storageKey]
+    );
+
+    if (!providerRows.length) {
+        throw new Error("SCAN_FILE_SOURCE_NOT_FOUND");
+    }
+
+    if (providerRows.length !== 1) {
+        throw new Error("SCAN_STORAGE_PROVIDER_CONFLICT");
+    }
+
+    const provider = providerRows[0].storage_provider;
+
+    if (!["local", "r2"].includes(provider)) {
+        throw new Error("SCAN_STORAGE_PROVIDER_MISSING");
+    }
+
+    // storageService cần hỗ trợ tham số providerOverride.
+    return storageService.getObjectStream(storageKey, provider);
 }
 
 // ========================================
 // GET EXPECTED SHA-256
-// Đối chiếu hash Worker gửi với hash đã lưu.
 // ========================================
-
-// ========================================
-// GET EXPECTED SHA-256
-// Đối chiếu tất cả hash của cùng storage_key.
-// Từ chối nếu thiếu, sai định dạng hoặc mâu thuẫn.
-// ========================================
-
 async function getExpectedFileHash(conn, storageKey) {
-        const [rows] = await conn.execute(
+    const [rows] = await conn.execute(
         `SELECT
              CAST(file_hash AS CHAR CHARACTER SET ascii)
                  COLLATE ascii_bin AS file_hash
@@ -435,7 +511,6 @@ async function getExpectedFileHash(conn, storageKey) {
 
 // ========================================
 // COMPLETE JOB
-// Chỉ nhận kết quả nếu hash trùng file gốc.
 // ========================================
 async function completeJob(scannerId, jobId, data = {}) {
     const result = data.result;
@@ -521,22 +596,29 @@ async function completeJob(scannerId, jobId, data = {}) {
         );
 
         const [scanUpdate] = await conn.execute(
-            `UPDATE marketplace_file_scans
-             SET scan_status = ?,
-                 scan_engine = ?,
-                 scan_signature_version = ?,
-                 scanned_at = NOW(),
-                 last_error_code = NULL,
-                 scan_details = ?
-             WHERE storage_key = ?`,
+            `UPDATE marketplace_file_scans s
+             SET s.scan_status = ?,
+                 s.scan_engine = ?,
+                 s.scan_signature_version = ?,
+                 s.scanned_at = NOW(),
+                 s.last_error_code = NULL,
+                 s.scan_details = ?
+             WHERE s.storage_key = ?
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM marketplace_file_scan_jobs newer
+                   WHERE newer.storage_key = s.storage_key
+                     AND newer.scan_generation > ?
+               )`,
             [
                 result,
                 safeText(data.scanEngine, 100) ||
-                safeText(data.clamavVersion, 100) ||
-                "Unknown",
+                    safeText(data.clamavVersion, 100) ||
+                    "Unknown",
                 safeText(data.signatureVersion, 100),
                 safeText(data.details, MAX_DETAILS_LENGTH),
-                job.storage_key
+                job.storage_key,
+                job.scan_generation
             ]
         );
 
@@ -587,6 +669,7 @@ async function failJob(scannerId, jobId, errorCode) {
         }
 
         const job = jobs[0];
+
         const terminal =
             Number(job.attempts) >= Number(job.max_attempts);
 
@@ -597,7 +680,9 @@ async function failJob(scannerId, jobId, errorCode) {
             `UPDATE marketplace_file_scan_jobs
              SET status = ?,
                  scanner_id = NULL,
-                 available_at = DATE_ADD(NOW(), INTERVAL ? MINUTE),
+                 available_at = DATE_ADD(
+                     NOW(), INTERVAL ? MINUTE
+                 ),
                  started_at = NULL,
                  lease_expires_at = NULL,
                  completed_at = IF(? = 1, NOW(), NULL),
@@ -612,7 +697,6 @@ async function failJob(scannerId, jobId, errorCode) {
             ]
         );
 
-        // Không để generation cũ ghi đè trạng thái generation mới.
         await conn.execute(
             `UPDATE marketplace_file_scans s
              SET s.scan_status = ?,
@@ -650,9 +734,6 @@ async function failJob(scannerId, jobId, errorCode) {
 
 // ========================================
 // ENQUEUE SCAN
-// Phải gọi trong transaction upload.
-// Generation đã tồn tại sẽ không bị reset.
-// Generation mới sẽ vô hiệu hóa job cũ.
 // ========================================
 async function enqueueScan(conn, storageKey, generation = 1) {
     if (
@@ -681,7 +762,6 @@ async function enqueueScan(conn, storageKey, generation = 1) {
         [key, gen]
     );
 
-    // Nếu generation này đã tồn tại, giữ nguyên trạng thái hiện tại.
     if (insertResult.affectedRows !== 1) {
         return {
             created: false,
@@ -690,7 +770,6 @@ async function enqueueScan(conn, storageKey, generation = 1) {
         };
     }
 
-    // Hủy các job cũ chưa hoàn tất.
     await conn.execute(
         `UPDATE marketplace_file_scan_jobs
          SET status = 'cancelled',
@@ -704,7 +783,6 @@ async function enqueueScan(conn, storageKey, generation = 1) {
         [key, gen]
     );
 
-    // Generation mới bắt buộc quét lại.
     await conn.execute(
         `UPDATE marketplace_file_scans
          SET scan_status = 'pending',

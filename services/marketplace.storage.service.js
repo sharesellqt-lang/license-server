@@ -16,16 +16,28 @@ const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 
 const { uploadDir } = require("../middleware/marketplace.product.upload");
 
-const STORAGE_PROVIDER = String(process.env.STORAGE_PROVIDER || "local").toLowerCase();
+const STORAGE_PROVIDER = String(
+    process.env.STORAGE_PROVIDER || "local"
+).toLowerCase();
 
 let s3Client = null;
 
-function getProvider() {
-    if (!["local", "r2"].includes(STORAGE_PROVIDER)) {
+function validateProvider(provider) {
+    const value = String(provider || "").toLowerCase();
+
+    if (!["local", "r2"].includes(value)) {
         throw new Error("INVALID_MARKETPLACE_STORAGE_PROVIDER");
     }
 
-    return STORAGE_PROVIDER;
+    return value;
+}
+
+function getProvider(providerOverride = null) {
+    if (providerOverride !== null && providerOverride !== undefined) {
+        return validateProvider(providerOverride);
+    }
+
+    return validateProvider(STORAGE_PROVIDER);
 }
 
 function validateKey(key) {
@@ -100,6 +112,9 @@ function getS3Client() {
     return s3Client;
 }
 
+// ========================================
+// PRESIGNED UPLOAD URL
+// ========================================
 async function createPresignedUploadUrl({
     key,
     contentType,
@@ -144,6 +159,10 @@ async function createPresignedUploadUrl({
     };
 }
 
+// ========================================
+// UPLOAD OBJECT
+// Sử dụng provider mặc định.
+// ========================================
 async function uploadObject({
     key,
     body,
@@ -153,9 +172,13 @@ async function uploadObject({
 }) {
     validateKey(key);
 
-    if (!body) throw new Error("STORAGE_UPLOAD_BODY_REQUIRED");
+    if (!body) {
+        throw new Error("STORAGE_UPLOAD_BODY_REQUIRED");
+    }
 
-    if (getProvider() === "local") {
+    const provider = getProvider();
+
+    if (provider === "local") {
         const target = getLocalPath(key);
 
         await fs.promises.mkdir(path.dirname(target), {
@@ -191,12 +214,37 @@ async function uploadObject({
     };
 }
 
-async function getObjectStream(key) {
+// ========================================
+// GET OBJECT STREAM
+//
+// providerOverride cho phép đọc object theo
+// storage_provider lưu trong database.
+//
+// Không truyền override:
+//   dùng STORAGE_PROVIDER như trước.
+//
+// Truyền local/r2:
+//   dùng chính xác provider được chỉ định.
+// ========================================
+async function getObjectStream(key, providerOverride = null) {
     validateKey(key);
 
-    if (getProvider() === "local") {
+    const provider = getProvider(providerOverride);
+
+    if (provider === "local") {
         const target = getLocalPath(key);
-        const stat = await fs.promises.stat(target);
+
+        let stat;
+
+        try {
+            stat = await fs.promises.stat(target);
+        } catch (err) {
+            if (err.code === "ENOENT") {
+                throw new Error("STORAGE_OBJECT_NOT_FOUND");
+            }
+
+            throw err;
+        }
 
         if (!stat.isFile()) {
             throw new Error("STORAGE_OBJECT_NOT_FOUND");
@@ -212,10 +260,26 @@ async function getObjectStream(key) {
 
     const config = getS3Config();
 
-    const result = await getS3Client().send(new GetObjectCommand({
-        Bucket: config.bucket,
-        Key: key
-    }));
+    let result;
+
+    try {
+        result = await getS3Client().send(
+            new GetObjectCommand({
+                Bucket: config.bucket,
+                Key: key
+            })
+        );
+    } catch (err) {
+        if (
+            err.name === "NoSuchKey" ||
+            err.name === "NotFound" ||
+            err.$metadata?.httpStatusCode === 404
+        ) {
+            throw new Error("STORAGE_OBJECT_NOT_FOUND");
+        }
+
+        throw err;
+    }
 
     return {
         body: result.Body,
@@ -226,12 +290,23 @@ async function getObjectStream(key) {
     };
 }
 
-async function getObjectMetadata(key) {
+// ========================================
+// GET OBJECT METADATA
+// Hỗ trợ providerOverride.
+// ========================================
+async function getObjectMetadata(key, providerOverride = null) {
     validateKey(key);
 
-    if (getProvider() === "local") {
+    const provider = getProvider(providerOverride);
+
+    if (provider === "local") {
         const target = getLocalPath(key);
+
         const stat = await fs.promises.stat(target);
+
+        if (!stat.isFile()) {
+            throw new Error("STORAGE_OBJECT_NOT_FOUND");
+        }
 
         return {
             key,
@@ -242,10 +317,26 @@ async function getObjectMetadata(key) {
 
     const config = getS3Config();
 
-    const result = await getS3Client().send(new HeadObjectCommand({
-        Bucket: config.bucket,
-        Key: key
-    }));
+    let result;
+
+    try {
+        result = await getS3Client().send(
+            new HeadObjectCommand({
+                Bucket: config.bucket,
+                Key: key
+            })
+        );
+    } catch (err) {
+        if (
+            err.name === "NotFound" ||
+            err.name === "NoSuchKey" ||
+            err.$metadata?.httpStatusCode === 404
+        ) {
+            throw new Error("STORAGE_OBJECT_NOT_FOUND");
+        }
+
+        throw err;
+    }
 
     return {
         key,
@@ -257,11 +348,16 @@ async function getObjectMetadata(key) {
     };
 }
 
+// ========================================
+// COPY OBJECT
+// ========================================
 async function copyObject(sourceKey, destinationKey) {
     validateKey(sourceKey);
     validateKey(destinationKey);
 
-    if (getProvider() === "local") {
+    const provider = getProvider();
+
+    if (provider === "local") {
         const source = getLocalPath(sourceKey);
         const destination = getLocalPath(destinationKey);
 
@@ -297,16 +393,13 @@ async function copyObject(sourceKey, destinationKey) {
     };
 }
 
+// ========================================
+// DELETE OBJECT
+// ========================================
 async function deleteObject(key, providerOverride = null) {
     validateKey(key);
 
-    const provider = providerOverride
-        ? String(providerOverride).toLowerCase()
-        : getProvider();
-
-    if (!["local", "r2"].includes(provider)) {
-        throw new Error("INVALID_MARKETPLACE_STORAGE_PROVIDER");
-    }
+    const provider = getProvider(providerOverride);
 
     if (provider === "local") {
         const target = getLocalPath(key);
@@ -334,6 +427,9 @@ async function deleteObject(key, providerOverride = null) {
     };
 }
 
+// ========================================
+// STORAGE INFO
+// ========================================
 function getStorageInfo() {
     return {
         provider: getProvider(),
