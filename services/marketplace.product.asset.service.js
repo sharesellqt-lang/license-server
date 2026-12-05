@@ -332,11 +332,43 @@ async function validateThumbnail(file) {
         fail("PRODUCT_THUMBNAIL_TOO_LARGE");
     }
 
-    const valid = await validateSignature(file);
+    
+const handle = await fs.promises.open(file.path, "r");
 
-    if (!valid) {
-        fail("PRODUCT_FILE_SIGNATURE_INVALID");
-    }
+let header;
+
+try {
+    header = Buffer.alloc(16);
+    const { bytesRead } = await handle.read(
+        header,
+        0,
+        16,
+        0
+    );
+
+    console.log("[THUMBNAIL DEBUG]", {
+        originalname: file.originalname,
+        mimetype: file.mimetype,
+        size: file.size,
+        bytesRead,
+        headerHex: header.subarray(0, bytesRead).toString("hex"),
+        headerAscii: header.subarray(0, bytesRead).toString("ascii")
+    });
+} finally {
+    await handle.close();
+}
+
+const valid = await validateSignature(file);
+
+console.log("[THUMBNAIL VALIDATION]", {
+    mimetype: file.mimetype,
+    valid
+});
+
+if (!valid) {
+    fail("PRODUCT_FILE_SIGNATURE_INVALID");
+}
+
 
     return true;
 }
