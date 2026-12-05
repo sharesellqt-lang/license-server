@@ -1,3 +1,4 @@
+
 "use strict";
 
 const db = require("../db");
@@ -18,253 +19,192 @@ const BODY_ALIASES = {
 
 const SKIN_ALIASES = {
     fair: ["fair", "light"],
-    light_medium: ["light_medium", "medium"],
+    light_medium: ["light_medium"],
     medium: ["medium", "olive"],
     tan: ["tan", "warm"],
     dark: ["dark", "deep"]
 };
 
 function parseJson(value, fallback = []) {
-    if (value === null || value === undefined || value === "") {
-        return fallback;
-    }
-
+    if (!value) return fallback;
     if (Array.isArray(value)) return value;
-
     if (typeof value === "object") return value;
 
     try {
-        return JSON.parse(value);
+        const result = JSON.parse(value);
+        return Array.isArray(result) ? result : fallback;
     } catch {
         return fallback;
     }
 }
 
 function normalize(value) {
-    return String(value || "")
-        .trim()
-        .toLowerCase();
+    return String(value || "").trim().toLowerCase();
 }
 
 function overlap(left, right) {
     const a = new Set((left || []).map(normalize));
-    const b = (right || []).map(normalize);
-
-    return b.some(value => a.has(value));
+    return (right || []).some(value => a.has(normalize(value)));
 }
 
 function scoreMatch(profile, fashion) {
     let earned = 0;
     let possible = 0;
+    const reasons = [];
+    const mismatches = [];
 
     const bodyShapes = parseJson(fashion.body_shapes);
     const skinTones = parseJson(fashion.skin_tones);
     const styles = parseJson(fashion.styles);
     const colors = parseJson(fashion.colors);
 
-    // BODY SHAPE + FIT
-    if (
-        profile.bodyShape &&
-        (bodyShapes.length || fashion.fit_type)
-    ) {
-        possible += WEIGHTS.body;
+    // BODY SHAPE
+    if (profile.bodyShape) {
+        const aliases = BODY_ALIASES[profile.bodyShape] || [];
 
-        const aliases = BODY_ALIASES[profile.bodyShape] || [
-            profile.bodyShape
-        ];
+        if (bodyShapes.length) {
+            possible += WEIGHTS.body;
 
-        if (bodyShapes.length && overlap(bodyShapes, aliases)) {
-            earned += WEIGHTS.body;
+            if (overlap(bodyShapes, aliases)) {
+                earned += WEIGHTS.body;
+                reasons.push("Phù hợp vóc dáng");
+            } else {
+                mismatches.push("Chưa phù hợp vóc dáng");
+            }
         } else if (fashion.fit_type) {
             const fit = normalize(fashion.fit_type);
+            possible += WEIGHTS.body;
 
-            if (
-                profile.bodyShape === "thin" &&
-                ["regular", "oversized"].includes(fit)
-            ) {
-                earned += WEIGHTS.body * 0.65;
-            } else if (
-                profile.bodyShape === "normal" &&
-                ["regular", "slim"].includes(fit)
-            ) {
-                earned += WEIGHTS.body * 0.8;
-            } else if (
-                profile.bodyShape === "heavy" &&
-                ["regular", "oversized"].includes(fit)
-            ) {
-                earned += WEIGHTS.body * 0.65;
+            const compatible = {
+                thin: ["regular", "oversized"],
+                normal: ["regular", "slim", "oversized"],
+                heavy: ["regular", "oversized", "plus_size"]
+            };
+
+            if ((compatible[profile.bodyShape] || []).includes(fit)) {
+                earned += WEIGHTS.body * 0.7;
+                reasons.push("Kiểu dáng tương đối phù hợp vóc dáng");
+            } else {
+                mismatches.push("Kiểu dáng có thể không phù hợp");
             }
         }
     }
 
     // HEIGHT
-    if (
-        profile.heightCm &&
-        (
-            fashion.height_min_cm !== null ||
-            fashion.height_max_cm !== null
-        )
-    ) {
-        possible += WEIGHTS.height;
+    if (profile.heightCm) {
+        const hasMin = fashion.height_min_cm !== null &&
+            fashion.height_min_cm !== undefined;
 
-        const height = Number(profile.heightCm);
-        const min = Number(fashion.height_min_cm);
-        const max = Number(fashion.height_max_cm);
+        const hasMax = fashion.height_max_cm !== null &&
+            fashion.height_max_cm !== undefined;
 
-        if (
-            (!Number.isFinite(min) || height >= min) &&
-            (!Number.isFinite(max) || height <= max)
-        ) {
-            earned += WEIGHTS.height;
+        if (hasMin || hasMax) {
+            possible += WEIGHTS.height;
+
+            const height = profile.heightCm;
+            const min = hasMin ? Number(fashion.height_min_cm) : -Infinity;
+            const max = hasMax ? Number(fashion.height_max_cm) : Infinity;
+
+            if (height >= min && height <= max) {
+                earned += WEIGHTS.height;
+                reasons.push("Phù hợp chiều cao");
+            } else {
+                mismatches.push("Không nằm trong khoảng chiều cao đề xuất");
+            }
         }
     }
 
     // SKIN TONE
-    if (
-        profile.skinTone &&
-        (skinTones.length || colors.length)
-    ) {
-        possible += WEIGHTS.skin;
+    if (profile.skinTone) {
+        if (skinTones.length) {
+            possible += WEIGHTS.skin;
 
-        const aliases = SKIN_ALIASES[profile.skinTone] || [
-            profile.skinTone
-        ];
+            const aliases = SKIN_ALIASES[profile.skinTone] || [];
 
-        if (skinTones.length && overlap(skinTones, aliases)) {
-            earned += WEIGHTS.skin;
+            if (overlap(skinTones, aliases)) {
+                earned += WEIGHTS.skin;
+                reasons.push("Phù hợp tông da");
+            } else {
+                mismatches.push("Tông màu chưa phù hợp");
+            }
         } else if (colors.length) {
-            const warmTones = [
-                "brown", "beige", "green", "red"
-            ];
+            possible += WEIGHTS.skin;
 
-            const coolTones = [
-                "blue", "gray", "black", "white"
-            ];
+            const warmTones = ["brown", "beige", "green", "red"];
+            const coolTones = ["blue", "gray", "grey", "black", "white"];
 
             const colorSet = colors.map(normalize);
 
-            if (
-                ["tan", "dark"].includes(profile.skinTone) &&
-                colorSet.some(color => warmTones.includes(color))
-            ) {
+            const compatible =
+                ["tan", "dark"].includes(profile.skinTone)
+                    ? colorSet.some(color => warmTones.includes(color))
+                    : colorSet.some(color => coolTones.includes(color));
+
+            if (compatible) {
                 earned += WEIGHTS.skin * 0.45;
-            } else if (
-                colorSet.some(color => coolTones.includes(color))
-            ) {
-                earned += WEIGHTS.skin * 0.45;
+                reasons.push("Màu sắc có thể phù hợp tông da");
+            } else {
+                mismatches.push("Màu sắc chưa có dấu hiệu phù hợp tông da");
             }
         }
     }
 
     // STYLE
-    if (profile.styles?.length && styles.length) {
+    if (profile.styles.length && styles.length) {
         possible += WEIGHTS.style;
 
         if (overlap(styles, profile.styles)) {
             earned += WEIGHTS.style;
+            reasons.push("Phù hợp phong cách yêu thích");
+        } else {
+            mismatches.push("Không trùng phong cách yêu thích");
         }
     }
 
     // GENDER
     if (profile.gender && fashion.target_gender) {
-        possible += WEIGHTS.gender;
-
         const target = normalize(fashion.target_gender);
-        const gender = normalize(profile.gender);
 
-        if (target === "unisex" || target === gender) {
-            earned += WEIGHTS.gender;
+        if (target !== "unknown") {
+            possible += WEIGHTS.gender;
+
+            if (target === "unisex" || target === profile.gender) {
+                earned += WEIGHTS.gender;
+                reasons.push("Phù hợp giới tính mục tiêu");
+            } else {
+                mismatches.push("Không phù hợp giới tính mục tiêu");
+            }
         }
     }
 
+    const score = possible
+        ? Math.round(earned / possible * 100)
+        : 0;
+
+    const coverage = Math.round(
+        possible / Object.values(WEIGHTS).reduce((a, b) => a + b, 0) * 100
+    );
+
     return {
-        score: possible
-            ? Math.round(earned / possible * 100)
-            : 0,
+        score,
+        coverage,
         matchedWeight: earned,
-        availableWeight: possible
+        availableWeight: possible,
+        reasons,
+        mismatches
     };
 }
 
-function explainMatch(profile, fashion) {
-    const reasons = [];
-
-    const bodyShapes = parseJson(fashion.body_shapes);
-    const skinTones = parseJson(fashion.skin_tones);
-    const styles = parseJson(fashion.styles);
-
-    if (
-        profile.bodyShape &&
-        (
-            overlap(
-                bodyShapes,
-                BODY_ALIASES[profile.bodyShape] || [
-                    profile.bodyShape
-                ]
-            ) ||
-            fashion.fit_type
-        )
-    ) {
-        reasons.push("Có thông tin kiểu dáng liên quan đến vóc dáng");
-    }
-
-    if (
-        profile.heightCm &&
-        (
-            fashion.height_min_cm !== null ||
-            fashion.height_max_cm !== null
-        )
-    ) {
-        reasons.push("Có thông tin chiều cao phù hợp");
-    }
-
-    if (
-        profile.skinTone &&
-        (
-            overlap(
-                skinTones,
-                SKIN_ALIASES[profile.skinTone] || [
-                    profile.skinTone
-                ]
-            ) ||
-            parseJson(fashion.colors).length
-        )
-    ) {
-        reasons.push("Có thông tin màu sắc liên quan đến tông da");
-    }
-
-    if (overlap(styles, profile.styles || [])) {
-        reasons.push("Phù hợp phong cách yêu thích");
-    }
-
-    if (
-        fashion.target_gender === "unisex" ||
-        fashion.target_gender === profile.gender
-    ) {
-        reasons.push("Phù hợp giới tính mục tiêu");
-    }
-
-    return reasons;
-}
-
 function normalizeProfile(input = {}) {
-    const heightCm = Number(input.heightCm);
+    const height = Number(input.heightCm);
 
     return {
         heightCm:
-            Number.isFinite(heightCm) &&
-            heightCm >= 100 &&
-            heightCm <= 230
-                ? heightCm
+            Number.isFinite(height) && height >= 100 && height <= 230
+                ? height
                 : null,
 
-        weightKg: null,
-
-        bodyShape: [
-            "thin",
-            "normal",
-            "heavy"
-        ].includes(input.bodyShape)
+        bodyShape: ["thin", "normal", "heavy"].includes(input.bodyShape)
             ? input.bodyShape
             : null,
 
@@ -278,18 +218,12 @@ function normalizeProfile(input = {}) {
             ? input.skinTone
             : null,
 
-        gender: [
-            "male",
-            "female"
-        ].includes(input.gender)
+        gender: ["male", "female"].includes(input.gender)
             ? input.gender
             : null,
 
         styles: Array.isArray(input.styles)
-            ? input.styles
-                .map(normalize)
-                .filter(Boolean)
-                .slice(0, 10)
+            ? input.styles.map(normalize).filter(Boolean).slice(0, 10)
             : []
     };
 }
@@ -350,22 +284,24 @@ async function getRecommendations(input = {}, options = {}) {
         return {
             ...row,
             match_score: match.score,
-            match_coverage: match.availableWeight
-                ? Math.round(
-                    match.availableWeight /
-                    Object.values(WEIGHTS).reduce(
-                        (sum, value) => sum + value,
-                        0
-                    ) * 100
-                )
-                : 0,
-            match_reasons: explainMatch(profile, row)
+            match_coverage: match.coverage,
+            match_reasons: match.reasons,
+            match_mismatches: match.mismatches
         };
     });
 
-    results.sort((a, b) => {
+    const filtered = results.filter(item =>
+        item.match_score > 0 &&
+        item.match_coverage > 0
+    );
+
+    filtered.sort((a, b) => {
         if (b.match_score !== a.match_score) {
             return b.match_score - a.match_score;
+        }
+
+        if (b.match_coverage !== a.match_coverage) {
+            return b.match_coverage - a.match_coverage;
         }
 
         return Number(b.confidence_score || 0) -
@@ -374,8 +310,8 @@ async function getRecommendations(input = {}, options = {}) {
 
     return {
         profile,
-        total: results.length,
-        products: results.slice(0, limit)
+        total: filtered.length,
+        products: filtered.slice(0, limit)
     };
 }
 
