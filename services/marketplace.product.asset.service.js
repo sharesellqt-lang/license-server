@@ -15,6 +15,7 @@ const {
 const storageService = require("./marketplace.storage.service");
 const scannerService = require("./marketplace.scanner.service");
 const { writeAudit } = require("./contributor.audit.service");
+const { pipeline } = require("stream/promises");
 
 const FILE_ROLES = [
     "preview",
@@ -458,6 +459,595 @@ async function insertFileAndScan(
     );
 
     return result;
+}
+
+const UPLOAD_INTENT_TTL_SECONDS = 900;
+const MAX_DIRECT_UPLOAD_SIZE = 5 * 1024 * 1024 * 1024;
+
+function normalizeUploadFileName(value) {
+    const name = String(value || "")
+        .replace(/\\/g, "/")
+        .split("/")
+        .pop()
+        .replace(/[\x00-\x1F\x7F]/g, "")
+        .trim();
+
+    if (!name || name.length > 255) {
+        fail("INVALID_PRODUCT_FILE_NAME");
+    }
+
+    return name;
+}
+
+function validateDirectUploadType(mimeType) {
+    const supportedTypes = [
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "application/pdf",
+        "application/zip",
+        "application/x-zip-compressed",
+        "application/vnd.rar",
+        "application/x-rar-compressed",
+        "application/x-rar",
+        "video/mp4",
+        "text/plain"
+    ];
+
+    if (
+        !supportedTypes.includes(mimeType) ||
+        !allowedTypes[mimeType]
+    ) {
+        fail("INVALID_PRODUCT_FILE_TYPE");
+    }
+}
+
+function validateObjectSignature(header, mimeType) {
+    if (!Buffer.isBuffer(header)) return false;
+
+    const startsWith = bytes =>
+        header.length >= bytes.length &&
+        header.subarray(0, bytes.length).equals(Buffer.from(bytes));
+
+    if (mimeType === "image/jpeg") {
+        return startsWith([0xFF, 0xD8, 0xFF]);
+    }
+
+    if (mimeType === "image/png") {
+        return startsWith([
+            0x89, 0x50, 0x4E, 0x47,
+            0x0D, 0x0A, 0x1A, 0x0A
+        ]);
+    }
+
+    if (mimeType === "image/webp") {
+        return header.length >= 12 &&
+            header.toString("ascii", 0, 4) === "RIFF" &&
+            header.toString("ascii", 8, 12) === "WEBP";
+    }
+
+    if (mimeType === "application/pdf") {
+        return startsWith([0x25, 0x50, 0x44, 0x46, 0x2D]);
+    }
+
+    if (
+        mimeType === "application/zip" ||
+        mimeType === "application/x-zip-compressed"
+    ) {
+        return startsWith([0x50, 0x4B, 0x03, 0x04]);
+    }
+
+    if (mimeType === "video/mp4") {
+        return header.length >= 8 &&
+            header.toString("ascii", 4, 8) === "ftyp";
+    }
+
+    if (
+        [
+            "application/vnd.rar",
+            "application/x-rar-compressed",
+            "application/x-rar"
+        ].includes(mimeType)
+    ) {
+        const rar4 = Buffer.from([
+            0x52, 0x61, 0x72, 0x21,
+            0x1A, 0x07, 0x00
+        ]);
+
+        const rar5 = Buffer.from([
+            0x52, 0x61, 0x72, 0x21,
+            0x1A, 0x07, 0x01, 0x00
+        ]);
+
+        return header.subarray(0, 7).equals(rar4) ||
+            header.subarray(0, 8).equals(rar5);
+    }
+
+    if (mimeType === "text/plain") {
+        return true;
+    }
+
+    return false;
+}
+
+async function inspectR2Object(storageKey, mimeType, expectedSize) {
+    const metadata = await storageService.getObjectMetadata(storageKey);
+
+    if (
+        !Number.isSafeInteger(Number(metadata.contentLength)) ||
+        Number(metadata.contentLength) !== Number(expectedSize)
+    ) {
+        fail("PRODUCT_FILE_SIZE_MISMATCH");
+    }
+
+    const object = await storageService.getObjectStream(storageKey);
+
+    if (!object?.body) {
+        fail("PRODUCT_FILE_STORAGE_OBJECT_NOT_FOUND");
+    }
+
+    const hash = crypto.createHash("sha256");
+    const decoder = mimeType === "text/plain"
+        ? new TextDecoder("utf-8", { fatal: true })
+        : null;
+
+    let header = Buffer.alloc(0);
+    let totalBytes = 0;
+
+    try {
+        for await (const chunkValue of object.body) {
+            const chunk = Buffer.isBuffer(chunkValue)
+                ? chunkValue
+                : Buffer.from(chunkValue);
+
+            totalBytes += chunk.length;
+
+            if (totalBytes > expectedSize) {
+                fail("PRODUCT_FILE_SIZE_MISMATCH");
+            }
+
+            hash.update(chunk);
+
+            if (header.length < 12) {
+                const needed = 12 - header.length;
+
+                header = Buffer.concat([
+                    header,
+                    chunk.subarray(0, needed)
+                ]);
+            }
+
+            if (decoder) {
+                if (chunk.includes(0)) {
+                    fail("PRODUCT_FILE_SIGNATURE_INVALID");
+                }
+
+                decoder.decode(chunk, { stream: true });
+            }
+        }
+
+        if (decoder) {
+            decoder.decode();
+        }
+    } catch (error) {
+        if (error.code) throw error;
+
+        if (decoder) {
+            fail("PRODUCT_FILE_SIGNATURE_INVALID");
+        }
+
+        throw error;
+    }
+
+    if (totalBytes !== Number(expectedSize)) {
+        fail("PRODUCT_FILE_SIZE_MISMATCH");
+    }
+
+    if (!validateObjectSignature(header, mimeType)) {
+        fail("PRODUCT_FILE_SIGNATURE_INVALID");
+    }
+
+    return {
+        fileHash: hash.digest("hex"),
+        fileSize: totalBytes
+    };
+}
+
+async function createUploadIntent(
+    userId,
+    productId,
+    data,
+    audit = {}
+) {
+    productId = validId(productId);
+
+    const fileRole = String(data.fileRole || "").trim();
+
+    if (!FILE_ROLES.includes(fileRole)) {
+        fail("INVALID_PRODUCT_FILE_ROLE");
+    }
+
+    const originalName = normalizeUploadFileName(data.fileName);
+    const fileSize = Number(data.fileSize);
+
+    if (
+        !Number.isSafeInteger(fileSize) ||
+        fileSize <= 0 ||
+        fileSize > MAX_DIRECT_UPLOAD_SIZE
+    ) {
+        fail("INVALID_PRODUCT_FILE_SIZE");
+    }
+
+    const extension = path.extname(originalName).toLowerCase();
+
+    const mimeFile = {
+        originalname: originalName,
+        mimetype: String(
+            data.mimeType || "application/octet-stream"
+        ).toLowerCase()
+    };
+
+    normalizeProductMime(mimeFile);
+
+    const mimeType = String(mimeFile.mimetype).toLowerCase();
+
+    validateDirectUploadType(mimeType);
+
+    if (storageService.getProvider() !== "r2") {
+        fail("R2_DIRECT_UPLOAD_NOT_AVAILABLE");
+    }
+
+    const uploadId = crypto.randomUUID();
+    const storageKey = `products/${crypto.randomUUID()}${extension}`;
+
+    let conn;
+    let committed = false;
+
+    try {
+        conn = await db.getConnection();
+        await conn.beginTransaction();
+
+        const { product } = await getSellerAndProduct(
+            conn,
+            userId,
+            productId,
+            true
+        );
+
+        if (!EDITABLE_STATUSES.includes(product.status)) {
+            fail("PRODUCT_FILES_NOT_EDITABLE");
+        }
+
+        await conn.execute(
+            `INSERT INTO marketplace_upload_intents (
+                upload_id,
+                user_id,
+                product_id,
+                file_role,
+                original_name,
+                storage_key,
+                mime_type,
+                file_size,
+                status,
+                expires_at
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?,
+                'pending',
+                DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? SECOND)
+            )`,
+            [
+                uploadId,
+                userId,
+                productId,
+                fileRole,
+                originalName,
+                storageKey,
+                mimeType,
+                fileSize,
+                UPLOAD_INTENT_TTL_SECONDS
+            ]
+        );
+
+        await conn.commit();
+        committed = true;
+
+        const signed = await storageService.createPresignedUploadUrl({
+            key: storageKey,
+            contentType: mimeType,
+            expiresIn: UPLOAD_INTENT_TTL_SECONDS
+        });
+
+        return {
+            uploadId,
+            url: signed.url,
+            method: signed.method,
+            headers: signed.headers,
+            expiresIn: signed.expiresIn,
+            fileName: originalName,
+            fileSize,
+            mimeType
+        };
+       } catch (error) {
+        if (conn && !committed) {
+            try {
+                await conn.rollback();
+            } catch (_) {}
+        }
+
+        if (committed) {
+            let cleanupConn;
+
+            try {
+                cleanupConn = await db.getConnection();
+
+                await cleanupConn.execute(
+                    `UPDATE marketplace_upload_intents
+                     SET status = 'failed'
+                     WHERE upload_id = ?
+                       AND status = 'pending'`,
+                    [uploadId]
+                );
+            } catch (cleanupError) {
+                console.error(
+                    "[MARKETPLACE UPLOAD INTENT CLEANUP]",
+                    cleanupError.message
+                );
+            } finally {
+                if (cleanupConn) cleanupConn.release();
+            }
+        }
+
+        throw error;
+    } finally {
+        if (conn) conn.release();
+    }
+}
+
+async function completeUpload(
+    userId,
+    productId,
+    uploadId,
+    audit = {}
+) {
+    productId = validId(productId);
+
+    uploadId = String(uploadId || "").trim();
+
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(uploadId)) {
+        fail("PRODUCT_UPLOAD_INTENT_INVALID");
+    }
+
+    if (storageService.getProvider() !== "r2") {
+        fail("R2_DIRECT_UPLOAD_NOT_AVAILABLE");
+    }
+
+    const lookupConn = await db.getConnection();
+
+    let intent;
+
+    try {
+        const [rows] = await lookupConn.execute(
+            `SELECT *
+             FROM marketplace_upload_intents
+             WHERE upload_id = ?
+               AND user_id = ?
+               AND product_id = ?
+             LIMIT 1`,
+            [uploadId, userId, productId]
+        );
+
+        if (!rows.length) {
+            fail("PRODUCT_UPLOAD_INTENT_NOT_FOUND");
+        }
+
+        intent = rows[0];
+    } finally {
+        lookupConn.release();
+    }
+
+    // Xác nhận lặp: không tạo file metadata hoặc scan job lần hai.
+    if (intent.status === "completed") {
+        const conn = await db.getConnection();
+
+        try {
+            const [files] = await conn.execute(
+                `SELECT
+                    id,
+                    product_id,
+                    file_role,
+                    original_name,
+                    mime_type,
+                    file_size,
+                    file_hash
+                 FROM marketplace_product_files
+                 WHERE storage_key = ?
+                   AND product_id = ?
+                 LIMIT 1`,
+                [intent.storage_key, productId]
+            );
+
+            if (!files.length) {
+                fail("PRODUCT_UPLOAD_COMPLETION_INCONSISTENT");
+            }
+
+            return {
+                ...files[0],
+                scanStatus: "pending",
+                alreadyCompleted: true
+            };
+        } finally {
+            conn.release();
+        }
+    }
+
+    if (intent.status !== "pending") {
+        fail("PRODUCT_UPLOAD_INTENT_INVALID");
+    }
+
+    if (new Date(intent.expires_at).getTime() <= Date.now()) {
+        const conn = await db.getConnection();
+
+        try {
+            await conn.execute(
+                `UPDATE marketplace_upload_intents
+                 SET status = 'failed'
+                 WHERE upload_id = ?
+                   AND status = 'pending'`,
+                [uploadId]
+            );
+        } finally {
+            conn.release();
+        }
+
+        await cleanupStorageObject(intent.storage_key);
+        fail("PRODUCT_UPLOAD_INTENT_EXPIRED");
+    }
+
+    // Đọc object từ R2 để kiểm tra kích thước, chữ ký và SHA-256.
+    const inspected = await inspectR2Object(
+        intent.storage_key,
+        intent.mime_type,
+        Number(intent.file_size)
+    );
+
+    let conn;
+    let committed = false;
+
+    try {
+        conn = await db.getConnection();
+        await conn.beginTransaction();
+
+        const [lockedIntents] = await conn.execute(
+            `SELECT *
+             FROM marketplace_upload_intents
+             WHERE upload_id = ?
+               AND user_id = ?
+               AND product_id = ?
+             LIMIT 1
+             FOR UPDATE`,
+            [uploadId, userId, productId]
+        );
+
+        if (!lockedIntents.length) {
+            fail("PRODUCT_UPLOAD_INTENT_NOT_FOUND");
+        }
+
+        const current = lockedIntents[0];
+
+        if (current.status === "completed") {
+            const [files] = await conn.execute(
+                `SELECT
+                    id,
+                    product_id,
+                    file_role,
+                    original_name,
+                    mime_type,
+                    file_size,
+                    file_hash
+                 FROM marketplace_product_files
+                 WHERE storage_key = ?
+                   AND product_id = ?
+                 LIMIT 1`,
+                [current.storage_key, productId]
+            );
+
+            if (!files.length) {
+                fail("PRODUCT_UPLOAD_COMPLETION_INCONSISTENT");
+            }
+
+            await conn.commit();
+            committed = true;
+
+            return {
+                ...files[0],
+                scanStatus: "pending",
+                alreadyCompleted: true
+            };
+        }
+
+        if (current.status !== "pending") {
+            fail("PRODUCT_UPLOAD_INTENT_INVALID");
+        }
+
+        if (new Date(current.expires_at).getTime() <= Date.now()) {
+            fail("PRODUCT_UPLOAD_INTENT_EXPIRED");
+        }
+
+        const { product } = await getSellerAndProduct(
+            conn,
+            userId,
+            productId,
+            true
+        );
+
+        if (!EDITABLE_STATUSES.includes(product.status)) {
+            fail("PRODUCT_FILES_NOT_EDITABLE");
+        }
+
+        const result = await insertFileAndScan(conn, {
+            productId,
+            fileRole: current.file_role,
+            originalName: current.original_name,
+            storageKey: current.storage_key,
+            storageProvider: "r2",
+            mimeType: current.mime_type,
+            fileSize: inspected.fileSize,
+            fileHash: inspected.fileHash,
+            userId
+        });
+
+        await writeAudit(conn, {
+            actorUserId: userId,
+            action: "marketplace.product.file_uploaded",
+            entityType: "marketplace_product_file",
+            entityId: String(result.insertId),
+            newData: {
+                productId,
+                fileRole: current.file_role,
+                originalName: current.original_name,
+                fileSize: inspected.fileSize,
+                fileHash: inspected.fileHash,
+                scanStatus: "pending",
+                uploadMethod: "r2_direct"
+            },
+            ipAddress: audit.ipAddress || null,
+            userAgent: audit.userAgent || null
+        });
+
+        await conn.execute(
+            `UPDATE marketplace_upload_intents
+             SET status = 'completed',
+                 completed_at = UTC_TIMESTAMP()
+             WHERE upload_id = ?
+               AND status = 'pending'`,
+            [uploadId]
+        );
+
+        await conn.commit();
+        committed = true;
+
+        return {
+            id: result.insertId,
+            productId,
+            fileRole: current.file_role,
+            originalName: current.original_name,
+            mimeType: current.mime_type,
+            fileSize: inspected.fileSize,
+            fileHash: inspected.fileHash,
+            scanStatus: "pending",
+            alreadyCompleted: false
+        };
+    } catch (error) {
+        if (conn && !committed) {
+            try {
+                await conn.rollback();
+            } catch (_) {}
+        }
+
+        throw error;
+    } finally {
+        if (conn) conn.release();
+    }
 }
 
 async function attachProductFile(
@@ -1375,6 +1965,8 @@ async function deleteProductDemo(
 
 module.exports = {
     attachProductFile,
+    createUploadIntent,
+    completeUpload,
     replaceProductThumbnail,
     deleteProductThumbnail,
     getMyProductFiles,

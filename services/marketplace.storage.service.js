@@ -12,6 +12,7 @@ const {
     DeleteObjectCommand,
     CopyObjectCommand
 } = require("@aws-sdk/client-s3");
+const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 
 const { uploadDir } = require("../middleware/marketplace.product.upload");
 
@@ -97,6 +98,50 @@ function getS3Client() {
     });
 
     return s3Client;
+}
+
+async function createPresignedUploadUrl({
+    key,
+    contentType,
+    expiresIn = 900
+}) {
+    validateKey(key);
+
+    if (getProvider() !== "r2") {
+        throw new Error("R2_DIRECT_UPLOAD_NOT_AVAILABLE");
+    }
+
+    if (!contentType || typeof contentType !== "string") {
+        throw new Error("INVALID_UPLOAD_CONTENT_TYPE");
+    }
+
+    const config = getS3Config();
+
+    const command = new PutObjectCommand({
+        Bucket: config.bucket,
+        Key: key,
+        ContentType: contentType
+    });
+
+    const url = await getSignedUrl(
+        getS3Client(),
+        command,
+        {
+            expiresIn: Math.min(
+                Math.max(Number(expiresIn) || 900, 60),
+                3600
+            )
+        }
+    );
+
+    return {
+        url,
+        method: "PUT",
+        headers: {
+            "Content-Type": contentType
+        },
+        expiresIn
+    };
 }
 
 async function uploadObject({
@@ -288,6 +333,7 @@ async function deleteObject(key, providerOverride = null) {
         deleted: true
     };
 }
+
 function getStorageInfo() {
     return {
         provider: getProvider(),
@@ -305,6 +351,7 @@ function getStorageInfo() {
 module.exports = {
     getProvider,
     getStorageInfo,
+    createPresignedUploadUrl,
     uploadObject,
     getObjectStream,
     getObjectMetadata,

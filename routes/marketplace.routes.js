@@ -316,6 +316,17 @@ function handleError(res, error) {
         PRODUCT_THUMBNAIL_NOT_FOUND: 404,
         USE_PRODUCT_THUMBNAIL_ENDPOINT: 400,
         PRODUCT_FILES_NOT_EDITABLE: 400,
+        INVALID_PRODUCT_FILE_NAME: "Tên file không hợp lệ.",
+        INVALID_PRODUCT_FILE_SIZE: "Dung lượng file không hợp lệ hoặc vượt quá giới hạn 5 GB.",
+        PRODUCT_UPLOAD_INTENT_INVALID: "Yêu cầu upload không hợp lệ.",
+        PRODUCT_UPLOAD_INTENT_NOT_FOUND: "Không tìm thấy yêu cầu upload.",
+        PRODUCT_UPLOAD_INTENT_EXPIRED: "Yêu cầu upload đã hết hạn. Vui lòng tải lại.",
+        PRODUCT_UPLOAD_SIZE_MISMATCH: "Dung lượng file trên R2 không khớp.",
+        PRODUCT_FILE_SIZE_MISMATCH: "Dung lượng file trên R2 không khớp.",
+        PRODUCT_FILE_SIGNATURE_INVALID: "Định dạng thực tế của file không hợp lệ.",
+        PRODUCT_FILE_STORAGE_OBJECT_NOT_FOUND: "Không tìm thấy file trên R2.",
+        PRODUCT_UPLOAD_COMPLETION_INCONSISTENT: "Trạng thái xác nhận upload không nhất quán.",
+        R2_DIRECT_UPLOAD_NOT_AVAILABLE: "Upload trực tiếp hiện chỉ hỗ trợ khi hệ thống sử dụng R2."
                 
     };
 
@@ -941,6 +952,59 @@ router.delete(
         }
     }
 );
+
+
+router.post(
+    "/seller/products/:id/files/upload-intent",
+    canEditProduct,
+    async (req, res) => {
+        try {
+            const result = await productAssetService.createUploadIntent(
+                req.user.id,
+                req.params.id,
+                {
+                    fileName: req.body.fileName,
+                    fileSize: req.body.fileSize,
+                    mimeType: req.body.mimeType,
+                    fileRole: req.body.fileRole
+                },
+                getAuditInfo(req)
+            );
+
+            return res.status(201).json({
+                success: true,
+                message: "Đã tạo yêu cầu upload",
+                data: result
+            });
+        } catch (error) {
+            return handleError(res, error);
+        }
+    }
+);
+
+router.post(
+    "/seller/products/:id/files/:uploadId/complete",
+    canEditProduct,
+    async (req, res) => {
+        try {
+            const result = await productAssetService.completeUpload(
+                req.user.id,
+                req.params.id,
+                req.params.uploadId,
+                getAuditInfo(req)
+            );
+
+            return res.status(201).json({
+                success: true,
+                message: "Đã xác nhận file upload",
+                data: result
+            });
+        } catch (error) {
+            return handleError(res, error);
+        }
+    }
+);
+
 
 // ========================================
 // SELLER: PRODUCT DEMOS
