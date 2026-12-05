@@ -135,6 +135,7 @@ async function heartbeat(scannerId, data = {}) {
 // Chỉ xử lý job đang processing đã hết lease.
 // Không để generation cũ ghi đè trạng thái mới.
 // ========================================
+
 async function recoverExpiredJobs(conn) {
     const [expiredJobs] = await conn.execute(
         `SELECT id, storage_key, scan_generation,
@@ -158,13 +159,13 @@ async function recoverExpiredJobs(conn) {
                      scanner_id = NULL,
                      completed_at = NOW(),
                      lease_expires_at = NULL,
+                     available_at = DATE_ADD(NOW(), INTERVAL ? MINUTE),
                      last_error_code = 'MAX_ATTEMPTS_EXCEEDED'
                  WHERE id = ?
                    AND status = 'processing'`,
-                [job.id]
+                [RETRY_DELAY_MINUTES, job.id]
             );
 
-            // Chỉ cập nhật trạng thái nếu không có generation mới hơn.
             await conn.execute(
                 `UPDATE marketplace_file_scans s
                  SET s.scan_status = 'error',
@@ -186,21 +187,23 @@ async function recoverExpiredJobs(conn) {
                      scanner_id = NULL,
                      started_at = NULL,
                      lease_expires_at = NULL,
-                     available_at = NOW(),
+                     available_at = DATE_ADD(NOW(), INTERVAL ? MINUTE),
                      last_error_code = 'WORKER_LEASE_EXPIRED'
                  WHERE id = ?
                    AND status = 'processing'`,
-                [job.id]
+                [RETRY_DELAY_MINUTES, job.id]
             );
         }
     }
 }
+
 
 // ========================================
 // CLAIM JOB
 // Khóa scanner trước để serialize claim
 // từ cùng một Worker.
 // ========================================
+
 async function claimJob(scannerId) {
     const conn = await db.getConnection();
 
@@ -239,13 +242,25 @@ async function claimJob(scannerId) {
             return null;
         }
 
+        // Ưu tiên job mới và job đang chờ.
+        // Job failed chỉ được lấy lại sau khi không còn
+        // job queued đủ điều kiện.
         const [jobs] = await conn.execute(
-            `SELECT id, storage_key, scan_generation
+            `SELECT id, storage_key, scan_generation, status
              FROM marketplace_file_scan_jobs
-             WHERE status = 'queued'
-               AND available_at <= NOW()
-               AND attempts < max_attempts
-             ORDER BY id ASC
+             WHERE (
+                    status = 'queued'
+                    AND attempts < max_attempts
+                    AND available_at <= NOW()
+                   )
+                OR (
+                    status = 'failed'
+                    AND available_at <= NOW()
+                   )
+             ORDER BY
+                CASE WHEN status = 'queued' THEN 0 ELSE 1 END ASC,
+                available_at ASC,
+                id ASC
              LIMIT 1
              FOR UPDATE`
         );
@@ -256,18 +271,28 @@ async function claimJob(scannerId) {
         }
 
         const job = jobs[0];
+        const isRetryAfterFailure = job.status === "failed";
 
         const [claimed] = await conn.execute(
             `UPDATE marketplace_file_scan_jobs
              SET status = 'processing',
                  scanner_id = ?,
-                 attempts = attempts + 1,
+                 attempts = CASE
+                     WHEN status = 'failed' THEN 1
+                     ELSE attempts + 1
+                 END,
                  started_at = NOW(),
+                 completed_at = NULL,
                  lease_expires_at = DATE_ADD(NOW(), INTERVAL ? MINUTE),
                  last_error_code = NULL
              WHERE id = ?
-               AND status = 'queued'`,
-            [scannerId, LEASE_MINUTES, job.id]
+               AND status = ?`,
+            [
+                scannerId,
+                LEASE_MINUTES,
+                job.id,
+                job.status
+            ]
         );
 
         if (claimed.affectedRows !== 1) {
