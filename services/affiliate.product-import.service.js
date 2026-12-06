@@ -14,7 +14,6 @@ const ALLOWED_SYNC_TYPES = [
     "api_sync"
 ];
 
-const fashionService = require("./affiliate.fashion.service");
 
 const ALLOWED_FASHION_STYLES = new Set([
     "casual",
