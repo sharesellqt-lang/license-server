@@ -38,6 +38,37 @@ function normalizeCategoryPath(value) {
         .join(">");
 }
 
+
+function mapCategoryToGarmentType(categoryName, categoryPath) {
+    const text = normalizeKey(
+        `${categoryPath || ""} ${categoryName || ""}`
+    );
+
+    const rules = [
+        ["baseball_cap", ["mu luoi trai", "baseball cap", "non ket"]],
+        ["t_shirt", ["ao thun", "ao phong", "t shirt", "t-shirt"]],
+        ["hoodie", ["hoodie", "ao ni co mu"]],
+        ["shirt", ["ao so mi", "so mi", "shirt"]],
+        ["jacket", ["ao khoac", "jacket", "blazer", "cardigan"]],
+        ["jeans", ["quan jean", "quan jeans", "jeans", "denim"]],
+        ["shorts", ["quan short", "quan shorts", "shorts"]],
+        ["trousers", ["quan dai", "quan tay", "quan jogger", "trousers"]],
+        ["skirt", ["chan vay", "vay ngan", "skirt"]],
+        ["dress", ["dam", "vay lien", "dam maxi", "dress"]],
+        ["sandals", ["sandal", "dep", "flip flop"]],
+        ["shoes", ["giay", "sneaker", "shoes"]],
+        ["bag", ["tui xach", "ba lo", "balo", "handbag", "backpack"]]
+    ];
+
+    for (const [type, keywords] of rules) {
+        if (keywords.some(keyword => text.includes(normalizeKey(keyword)))) {
+            return type;
+        }
+    }
+
+    return null;
+}
+
 function normalizeRow(row = {}) {
     const result = {};
 
@@ -1420,14 +1451,12 @@ async function commitProductsImport(rows, options = {}) {
 
     const seen = new Set();
 
-    // Enqueue độc lập sau khi từng sản phẩm commit thành công.
     async function enqueueFashionSafely(productId) {
         if (!productId) return;
 
         try {
             await fashionService.enqueueAnalysisJob(productId);
         } catch (fashionError) {
-            // Không làm thất bại dòng import vì lỗi Fashion.
             console.warn(
                 "[AFFILIATE FASHION] ENQUEUE FAILED",
                 {
@@ -1558,15 +1587,27 @@ async function commitProductsImport(rows, options = {}) {
                             options.audit || {},
                             { connection: conn }
                         );
+                    }
 
+                    // Đồng bộ Fashion trong cùng transaction.
+                    const fashionChanged =
+                        await syncFashionGarmentType(
+                            conn,
+                            existing.id,
+                            categoryInfo
+                        );
+
+                    if (
+                        Object.keys(updateData).length ||
+                        fashionChanged
+                    ) {
                         await conn.commit();
                         transactionStarted = false;
 
                         result.summary.updated++;
 
-                        // Chỉ enqueue sau khi UPDATE đã commit.
+                        // Enqueue sau khi toàn bộ dữ liệu đã commit.
                         await enqueueFashionSafely(existing.id);
-
                     } else {
                         await conn.rollback();
                         transactionStarted = false;
@@ -1614,6 +1655,15 @@ async function commitProductsImport(rows, options = {}) {
                         0
                     );
 
+                    // Ghi garment_type trước COMMIT.
+                    if (fashionProductId) {
+                        await syncFashionGarmentType(
+                            conn,
+                            fashionProductId,
+                            categoryInfo
+                        );
+                    }
+
                     await conn.commit();
                     transactionStarted = false;
 
@@ -1623,7 +1673,6 @@ async function commitProductsImport(rows, options = {}) {
                         result.summary.newProducts++;
                     }
 
-                    // Chỉ enqueue sau khi CREATE đã commit.
                     await enqueueFashionSafely(fashionProductId);
                 }
 
@@ -1700,6 +1749,7 @@ async function commitProductsImport(rows, options = {}) {
         throw error;
     }
 }
+
 
 module.exports = {
     normalizeProductRow,

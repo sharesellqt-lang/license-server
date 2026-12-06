@@ -211,6 +211,7 @@ async function claimNextJob(workerName = "fashion-worker") {
 // Không ghi đè field được admin xác nhận.
 // =========================================================
 
+
 function mergeAnalysis(existingRow, analysis) {
     const existing = existingRow || {};
 
@@ -235,13 +236,8 @@ function mergeAnalysis(existingRow, analysis) {
         {}
     );
 
-    const nextSources = {
-        ...oldSources
-    };
-
-    const nextConfidence = {
-        ...oldConfidence
-    };
+    const nextSources = { ...oldSources };
+    const nextConfidence = { ...oldConfidence };
 
     const merged = {};
 
@@ -249,7 +245,19 @@ function mergeAnalysis(existingRow, analysis) {
         const oldValue = existing[field];
         const newValue = analysis.result[field];
 
+        // Dữ liệu admin xác nhận luôn được ưu tiên cao nhất.
         if (confirmed.has(field)) {
+            merged[field] = oldValue;
+            continue;
+        }
+
+        // garment_type được ánh xạ từ danh mục:
+        // giữ nguyên, không để Analyzer ghi đè.
+        if (
+            field === "garment_type" &&
+            oldSources[field] === "category" &&
+            hasValue(oldValue)
+        ) {
             merged[field] = oldValue;
             continue;
         }
@@ -262,7 +270,6 @@ function mergeAnalysis(existingRow, analysis) {
             nextConfidence[field] =
                 analysis.field_confidence[field] || 0;
         } else {
-            // Giữ lại dữ liệu cũ chưa được xác nhận.
             merged[field] = oldValue ?? null;
         }
     }
