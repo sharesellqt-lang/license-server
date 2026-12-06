@@ -40,6 +40,26 @@ const ALLOWED_SKIN_TONES = new Set([
     "dark"
 ]);
 
+function parseJson(value, fallback = {}) {
+    if (
+        value === null ||
+        value === undefined ||
+        value === ""
+    ) {
+        return fallback;
+    }
+
+    if (typeof value === "object") {
+        return value;
+    }
+
+    try {
+        return JSON.parse(value);
+    } catch (error) {
+        return fallback;
+    }
+}
+
 function parseList(value) {
     if (Array.isArray(value)) return value;
 
