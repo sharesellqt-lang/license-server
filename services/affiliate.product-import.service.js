@@ -436,19 +436,19 @@ async function syncFashionMetadata(
 
     const values = fieldsToSave.map(field => {
         if (field === "field_sources") {
-            return json(sources);
+            return JSON.stringify(sources);
         }
 
         if (field === "field_confidence") {
-            return json(confidence);
+            return JSON.stringify(confidence);
         }
 
         if (field === "confirmed_fields") {
-            return json([...confirmed]);
+            return JSON.stringify([...confirmed]);
         }
 
         if (jsonFields.includes(field)) {
-            return json(merged[field] ?? []);
+            return JSON.stringify(merged[field] ?? []);
         }
 
         return merged[field] ?? null;
