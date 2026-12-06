@@ -39,36 +39,31 @@ function normalizeCategoryPath(value) {
 }
 
 
-function mapCategoryToGarmentType(categoryName, categoryPath) {
-    const text = normalizeKey(
-        `${categoryPath || ""} ${categoryName || ""}`
-    );
+function mapCategoryToGarmentType(categoryId) {
+    const categoryMap = {
+        7: "outfit_set",          // Set bộ nữ – Đồ bộ
+        5: "t_shirt",             // Áo thun – Áo Polo
+        3: "ao_dai",              // Áo dài
+        9: "trousers",            // Quần nữ
+        19: "baseball_cap",       // Mũ lưỡi trai – Nón kết
+        16: "sleepwear",          // Đồ ngủ – Đồ mặc nhà
+        20: "beanie",             // Mũ len – Mũ nồi
+        10: "jacket",             // Áo khoác
+        8: "shirt",               // Áo sơ mi – Áo kiểu
+        14: "underwear",          // Đồ lót – Gen định hình
+        15: "dress",              // Váy – Đầm
+        6: "religious_clothing",  // Pháp phục – Đồ lam
+        11: "wedding_dress",      // Đồ cưới – Váy cưới
+        12: "sweater",            // Áo len – Cardigan – Sweater
+        22: "hat",                // Mũ trẻ em
+        13: "skirt",              // Chân váy
+        21: "hat",                // Mũ thể thao
+        17: "kids_clothing",      // Thời trang trẻ em
+        23: "hat"                 // Mũ chống nắng
+    };
 
-    const rules = [
-        ["baseball_cap", ["mu luoi trai", "baseball cap", "non ket"]],
-        ["t_shirt", ["ao thun", "ao phong", "t shirt", "t-shirt"]],
-        ["hoodie", ["hoodie", "ao ni co mu"]],
-        ["shirt", ["ao so mi", "so mi", "shirt"]],
-        ["jacket", ["ao khoac", "jacket", "blazer", "cardigan"]],
-        ["jeans", ["quan jean", "quan jeans", "jeans", "denim"]],
-        ["shorts", ["quan short", "quan shorts", "shorts"]],
-        ["trousers", ["quan dai", "quan tay", "quan jogger", "trousers"]],
-        ["skirt", ["chan vay", "vay ngan", "skirt"]],
-        ["dress", ["dam", "vay lien", "dam maxi", "dress"]],
-        ["sandals", ["sandal", "dep", "flip flop"]],
-        ["shoes", ["giay", "sneaker", "shoes"]],
-        ["bag", ["tui xach", "ba lo", "balo", "handbag", "backpack"]]
-    ];
-
-    for (const [type, keywords] of rules) {
-        if (keywords.some(keyword => text.includes(normalizeKey(keyword)))) {
-            return type;
-        }
-    }
-
-    return null;
+    return categoryMap[Number(categoryId)] || null;
 }
-
 function normalizeRow(row = {}) {
     const result = {};
 
@@ -1396,6 +1391,188 @@ async function finishSyncLog(syncId, data) {
 // COMMIT
 // =====================================================
 
+async function backfillFashionGarmentTypes() {
+    const conn = await db.getConnection();
+
+    const summary = {
+        total: 0,
+        mapped: 0,
+        unchanged: 0,
+        adminSkipped: 0,
+        unmapped: 0,
+        results: []
+    };
+
+    function parseImportJson(value, fallback) {
+        if (!value) return fallback;
+
+        if (typeof value === "object") {
+            return value;
+        }
+
+        try {
+            return JSON.parse(value);
+        } catch {
+            return fallback;
+        }
+    }
+
+    try {
+        await conn.beginTransaction();
+
+        const [products] = await conn.execute(
+            `SELECT
+                p.id AS product_id,
+                p.category_id,
+                c.name AS category_name,
+                c.slug AS category_slug
+             FROM affiliate_products p
+             INNER JOIN affiliate_categories c
+                ON c.id = p.category_id
+             WHERE p.category_id IS NOT NULL
+             ORDER BY p.id ASC
+             FOR UPDATE`
+        );
+
+        summary.total = products.length;
+
+        for (const product of products) {
+            const garmentType = mapCategoryToGarmentType(
+                categoryInfo?.categoryId
+            );
+
+            if (!garmentType) {
+                summary.unmapped++;
+
+                summary.results.push({
+                    productId: product.product_id,
+                    category: product.category_name,
+                    status: "unmapped"
+                });
+
+                continue;
+            }
+
+            const [metadataRows] = await conn.execute(
+                `SELECT
+                    garment_type,
+                    field_sources,
+                    field_confidence,
+                    confirmed_fields
+                 FROM affiliate_product_fashion
+                 WHERE affiliate_product_id = ?
+                 LIMIT 1
+                 FOR UPDATE`,
+                [product.product_id]
+            );
+
+            const existing = metadataRows[0] || null;
+
+            const confirmedFields = parseImportJson(
+                existing?.confirmed_fields,
+                []
+            );
+
+            if (
+                Array.isArray(confirmedFields) &&
+                confirmedFields.includes("garment_type")
+            ) {
+                summary.adminSkipped++;
+
+                summary.results.push({
+                    productId: product.product_id,
+                    category: product.category_name,
+                    status: "admin_confirmed"
+                });
+
+                continue;
+            }
+
+            const fieldSources = parseImportJson(
+                existing?.field_sources,
+                {}
+            );
+
+            const fieldConfidence = parseImportJson(
+                existing?.field_confidence,
+                {}
+            );
+
+            if (
+                existing?.garment_type === garmentType &&
+                fieldSources.garment_type === "category"
+            ) {
+                summary.unchanged++;
+
+                summary.results.push({
+                    productId: product.product_id,
+                    category: product.category_name,
+                    garmentType,
+                    status: "unchanged"
+                });
+
+                continue;
+            }
+
+            fieldSources.garment_type = "category";
+            fieldConfidence.garment_type = 0.95;
+
+            if (existing) {
+                await conn.execute(
+                    `UPDATE affiliate_product_fashion
+                     SET
+                        garment_type = ?,
+                        field_sources = ?,
+                        field_confidence = ?
+                     WHERE affiliate_product_id = ?`,
+                    [
+                        garmentType,
+                        JSON.stringify(fieldSources),
+                        JSON.stringify(fieldConfidence),
+                        product.product_id
+                    ]
+                );
+            } else {
+                await conn.execute(
+                    `INSERT INTO affiliate_product_fashion (
+                        affiliate_product_id,
+                        garment_type,
+                        field_sources,
+                        field_confidence,
+                        confirmed_fields
+                    ) VALUES (?, ?, ?, ?, ?)`,
+                    [
+                        product.product_id,
+                        garmentType,
+                        JSON.stringify(fieldSources),
+                        JSON.stringify(fieldConfidence),
+                        JSON.stringify([])
+                    ]
+                );
+            }
+
+            summary.mapped++;
+
+            summary.results.push({
+                productId: product.product_id,
+                category: product.category_name,
+                garmentType,
+                status: "mapped"
+            });
+        }
+
+        await conn.commit();
+
+        return summary;
+
+    } catch (error) {
+        await conn.rollback();
+        throw error;
+    } finally {
+        conn.release();
+    }
+}
+
 
 async function commitProductsImport(rows, options = {}) {
     if (!Array.isArray(rows) || !rows.length) {
@@ -1754,5 +1931,6 @@ async function commitProductsImport(rows, options = {}) {
 module.exports = {
     normalizeProductRow,
     previewProductsImport,
-    commitProductsImport
+    commitProductsImport,
+    backfillFashionGarmentTypes
 };
