@@ -1,6 +1,7 @@
+
 "use strict";
 
-const ANALYZER_VERSION = "fashion-rules-1.0.0";
+const ANALYZER_VERSION = "fashion-rules-1.1.0";
 
 const FIELD_NAMES = [
     "garment_type",
@@ -18,8 +19,17 @@ const FIELD_NAMES = [
     "weight_max_kg"
 ];
 
+const ALLOWED_STYLES = [
+    "casual",
+    "minimalist",
+    "sporty",
+    "elegant",
+    "streetwear",
+    "vintage"
+];
+
 function cleanText(value) {
-    return String(value || "")
+    return String(value ?? "")
         .normalize("NFC")
         .replace(/\s+/g, " ")
         .trim();
@@ -35,6 +45,7 @@ function unique(values) {
 
 function analyzeProduct(product = {}) {
     const title = cleanText(product.title);
+
     const description = cleanText(
         product.short_description ||
         product.shortDescription ||
@@ -91,55 +102,117 @@ function analyzeProduct(product = {}) {
     const garmentRules = [
         {
             type: "baseball_cap",
-            terms: ["baseball cap", "mũ lưỡi trai", "non luoi trai"]
+            terms: [
+                "baseball cap",
+                "mũ lưỡi trai",
+                "non luoi trai"
+            ]
         },
         {
             type: "t_shirt",
-            terms: ["t-shirt", "áo thun", "ao thun", "áo phông"]
+            terms: [
+                "t-shirt",
+                "áo thun",
+                "ao thun",
+                "áo phông",
+                "ao phong"
+            ]
         },
         {
             type: "shirt",
-            terms: ["sơ mi", "so mi", "shirt"]
+            terms: [
+                "sơ mi",
+                "so mi",
+                "shirt"
+            ]
         },
         {
             type: "hoodie",
-            terms: ["hoodie", "áo hoodie"]
+            terms: [
+                "hoodie",
+                "áo hoodie"
+            ]
         },
         {
             type: "jacket",
-            terms: ["jacket", "áo khoác", "ao khoac"]
-        },
-        {
-            type: "trousers",
-            terms: ["quần dài", "quan dai", "trousers"]
+            terms: [
+                "jacket",
+                "áo khoác",
+                "ao khoac"
+            ]
         },
         {
             type: "jeans",
-            terms: ["jeans", "quần jean", "quan jean"]
+            terms: [
+                "jeans",
+                "quần jean",
+                "quan jean"
+            ]
         },
         {
             type: "shorts",
-            terms: ["quần short", "quan short", "shorts"]
+            terms: [
+                "quần short",
+                "quan short",
+                "quần đùi",
+                "quan dui",
+                "shorts"
+            ]
         },
         {
-            type: "dress",
-            terms: ["váy", "đầm", "dress"]
+            type: "trousers",
+            terms: [
+                "quần dài",
+                "quan dai",
+                "trousers"
+            ]
         },
         {
             type: "skirt",
-            terms: ["chân váy", "chan vay", "skirt"]
+            terms: [
+                "chân váy",
+                "chan vay",
+                "váy ngắn",
+                "vay ngan",
+                "skirt"
+            ]
+        },
+        {
+            type: "dress",
+            terms: [
+                "đầm",
+                "dam",
+                "váy liền",
+                "vay lien",
+                "dress"
+            ]
         },
         {
             type: "shoes",
-            terms: ["giày", "giay", "sneaker", "shoes"]
+            terms: [
+                "giày",
+                "giay",
+                "sneaker",
+                "shoes"
+            ]
         },
         {
             type: "sandals",
-            terms: ["sandal", "dép", "dep"]
+            terms: [
+                "sandal",
+                "dép",
+                "dep"
+            ]
         },
         {
             type: "bag",
-            terms: ["túi xách", "tui xach", "handbag", "backpack", "ba lô"]
+            terms: [
+                "túi xách",
+                "tui xach",
+                "handbag",
+                "backpack",
+                "ba lô"
+            ]
         }
     ];
 
@@ -154,34 +227,46 @@ function analyzeProduct(product = {}) {
     // TARGET GENDER
     // -----------------------------------------------------
 
-    if (
-        includesAny(text, [
-            "unisex",
-            "nam nữ",
-            "nam va nu",
-            "cả nam và nữ"
-        ])
-    ) {
+    const hasUnisex = includesAny(text, [
+        "unisex",
+        "nam nữ",
+        "nam va nu",
+        "cả nam và nữ",
+        "ca nam va nu"
+    ]);
+
+    const hasFemale = includesAny(text, [
+        "nữ",
+        "nu ",
+        "nữ giới",
+        "nu gioi",
+        "phái nữ",
+        "phai nu",
+        "women",
+        "woman",
+        "ladies",
+        "female",
+        "girl",
+        "girls"
+    ]);
+
+    const hasMale = includesAny(text, [
+        "nam giới",
+        "nam gioi",
+        "phái nam",
+        "phai nam",
+        "men",
+        "man",
+        "male",
+        "boy",
+        "boys"
+    ]) || /(^|[\s,;])nam($|[\s,;.!?])/.test(text);
+
+    if (hasUnisex || (hasFemale && hasMale)) {
         setField("target_gender", "unisex", 0.9);
-    } else if (
-        includesAny(text, [
-            "nữ",
-            "nu ",
-            "women",
-            "woman",
-            "ladies",
-            "female"
-        ])
-    ) {
+    } else if (hasFemale) {
         setField("target_gender", "female", 0.8);
-    } else if (
-        includesAny(text, [
-            "nam",
-            "men",
-            "man",
-            "male"
-        ])
-    ) {
+    } else if (hasMale) {
         setField("target_gender", "male", 0.8);
     }
 
@@ -190,9 +275,32 @@ function analyzeProduct(product = {}) {
     // -----------------------------------------------------
 
     const fitRules = [
-        ["oversized", ["oversize", "oversized", "form rộng", "form rong"]],
-        ["slim", ["slim fit", "ôm body", "om body", "slim"]],
-        ["regular", ["regular fit", "form thường", "form thuong"]]
+        [
+            "oversized",
+            [
+                "oversize",
+                "oversized",
+                "form rộng",
+                "form rong"
+            ]
+        ],
+        [
+            "slim",
+            [
+                "slim fit",
+                "ôm body",
+                "om body",
+                "slim"
+            ]
+        ],
+        [
+            "regular",
+            [
+                "regular fit",
+                "form thường",
+                "form thuong"
+            ]
+        ]
     ];
 
     for (const [fit, terms] of fitRules) {
@@ -204,14 +312,15 @@ function analyzeProduct(product = {}) {
 
     // -----------------------------------------------------
     // MATERIAL
-    // Chỉ lấy khi mô tả nêu rõ chất liệu.
+    // Material là chuỗi đơn.
+    // Chỉ nhận diện khi mô tả có đề cập rõ.
     // -----------------------------------------------------
 
     const materialRules = [
-        ["cotton", ["cotton", "100% cotton", "vải cotton"]],
-        ["polyester", ["polyester", "poly"]],
-        ["linen", ["linen", "vải lanh"]],
-        ["denim", ["denim", "vải jean"]],
+        ["cotton", ["100% cotton", "vải cotton", "cotton"]],
+        ["polyester", ["polyester"]],
+        ["linen", ["linen", "vải lanh", "vai lanh"]],
+        ["denim", ["denim", "vải jean", "vai jean"]],
         ["leather", ["da thật", "leather"]],
         ["wool", ["wool", "len"]],
         ["silk", ["silk", "lụa", "lua"]]
@@ -255,22 +364,76 @@ function analyzeProduct(product = {}) {
 
     // -----------------------------------------------------
     // STYLE
+    // Chỉ trả về 6 giá trị chuẩn của hệ thống.
     // -----------------------------------------------------
 
     const styleRules = [
-        ["sport", ["thể thao", "the thao", "sport", "sportswear"]],
-        ["casual", ["casual", "hằng ngày", "hang ngay"]],
-        ["office", ["công sở", "cong so", "office"]],
-        ["streetwear", ["streetwear", "đường phố", "duong pho"]],
-        ["minimalist", ["minimalist", "tối giản", "toi gian"]],
-        ["elegant", ["thanh lịch", "thanh lich", "elegant"]],
-        ["vintage", ["vintage", "retro"]]
+        [
+            "sporty",
+            [
+                "thể thao",
+                "the thao",
+                "sport",
+                "sportswear",
+                "gym",
+                "yoga",
+                "aerobic",
+                "zumba",
+                "running",
+                "cycling"
+            ]
+        ],
+        [
+            "casual",
+            [
+                "casual",
+                "hằng ngày",
+                "hang ngay"
+            ]
+        ],
+        [
+            "elegant",
+            [
+                "công sở",
+                "cong so",
+                "office",
+                "thanh lịch",
+                "thanh lich",
+                "elegant"
+            ]
+        ],
+        [
+            "streetwear",
+            [
+                "streetwear",
+                "đường phố",
+                "duong pho"
+            ]
+        ],
+        [
+            "minimalist",
+            [
+                "minimalist",
+                "tối giản",
+                "toi gian"
+            ]
+        ],
+        [
+            "vintage",
+            [
+                "vintage",
+                "retro"
+            ]
+        ]
     ];
 
     const styles = [];
 
     for (const [style, terms] of styleRules) {
-        if (includesAny(text, terms)) {
+        if (
+            ALLOWED_STYLES.includes(style) &&
+            includesAny(text, terms)
+        ) {
             styles.push(style);
         }
     }
@@ -281,14 +444,25 @@ function analyzeProduct(product = {}) {
 
     // -----------------------------------------------------
     // SIZES
+    // Hỗ trợ XS đến 5XL, bao gồm 2XL, 3XL, 4XL.
     // -----------------------------------------------------
 
     const sizeMatches = [
-        ...text.matchAll(/(?:size\s*)?(xxs|xs|s|m|l|xl|xxl|xxxl)\b/gi)
+        ...text.matchAll(
+            /(?:size\s*)?(5xl|4xl|3xl|2xl|xxxl|xxl|xxs|xs|xl|s|m|l)\b/gi
+        )
     ];
 
+    const sizeAliases = {
+        XXL: "2XL",
+        XXXL: "3XL"
+    };
+
     const sizes = unique(
-        sizeMatches.map(match => match[1].toUpperCase())
+        sizeMatches.map(match => {
+            const value = match[1].toUpperCase();
+            return sizeAliases[value] || value;
+        })
     );
 
     if (sizes.length) {
@@ -297,6 +471,10 @@ function analyzeProduct(product = {}) {
 
     // Không tự suy ra body_shapes, skin_tones, chiều cao
     // hoặc cân nặng khi dữ liệu nguồn không có thông tin.
+
+    // -----------------------------------------------------
+    // CONFIDENCE
+    // -----------------------------------------------------
 
     const knownFields = FIELD_NAMES.filter(field => {
         const value = result[field];
@@ -307,7 +485,9 @@ function analyzeProduct(product = {}) {
             (!Array.isArray(value) || value.length > 0);
     });
 
-    const scores = knownFields.map(field => confidence[field] || 0);
+    const scores = knownFields.map(
+        field => confidence[field] || 0
+    );
 
     const confidenceScore = scores.length
         ? Math.round(
@@ -322,8 +502,12 @@ function analyzeProduct(product = {}) {
         field_confidence: confidence,
         confidence_score: confidenceScore,
         analyzer_version: ANALYZER_VERSION,
-        analysis_status: knownFields.length ? "partial" : "completed",
-        review_status: knownFields.length ? "needs_review" : "not_reviewed"
+        analysis_status: knownFields.length
+            ? "partial"
+            : "completed",
+        review_status: knownFields.length
+            ? "needs_review"
+            : "not_reviewed"
     };
 }
 

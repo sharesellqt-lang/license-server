@@ -14,6 +14,467 @@ const ALLOWED_SYNC_TYPES = [
     "api_sync"
 ];
 
+const fashionService = require("./affiliate.fashion.service");
+
+const ALLOWED_FASHION_STYLES = new Set([
+    "casual",
+    "minimalist",
+    "sporty",
+    "elegant",
+    "streetwear",
+    "vintage"
+]);
+
+const ALLOWED_BODY_SHAPES = new Set([
+    "very_thin",
+    "thin",
+    "normal",
+    "curvy",
+    "heavy"
+]);
+
+const ALLOWED_SKIN_TONES = new Set([
+    "fair",
+    "light_medium",
+    "medium",
+    "tan",
+    "dark"
+]);
+
+function parseList(value) {
+    if (Array.isArray(value)) return value;
+
+    if (value === null || value === undefined || value === "") {
+        return [];
+    }
+
+    if (typeof value === "string") {
+        try {
+            const parsed = JSON.parse(value);
+            if (Array.isArray(parsed)) return parsed;
+        } catch {}
+
+        return value
+            .split(/[,;|]/)
+            .map(item => item.trim())
+            .filter(Boolean);
+    }
+
+    return [];
+}
+
+function normalizeFashionStyle(value) {
+    const aliases = {
+        gym: "sporty",
+        yoga: "sporty",
+        aerobic: "sporty",
+        zumba: "sporty",
+        running: "sporty",
+        cycling: "sporty",
+        sportswear: "sporty",
+        office: "elegant"
+    };
+
+    const normalized = String(value || "")
+        .trim()
+        .toLowerCase()
+        .replace(/[\s-]+/g, "_");
+
+    const mapped = aliases[normalized] || normalized;
+
+    return ALLOWED_FASHION_STYLES.has(mapped)
+        ? mapped
+        : null;
+}
+
+function normalizeFashionArray(value, allowedSet = null) {
+    const values = parseList(value)
+        .map(item => String(item).trim())
+        .filter(Boolean);
+
+    const result = values
+        .map(item => {
+            if (!allowedSet) return item;
+
+            const normalized = item
+                .toLowerCase()
+                .replace(/[\s-]+/g, "_");
+
+            return allowedSet.has(normalized)
+                ? normalized
+                : null;
+        })
+        .filter(Boolean);
+
+    return [...new Set(result)];
+}
+
+function normalizeFashionNumber(value) {
+    if (value === null || value === undefined || value === "") {
+        return null;
+    }
+
+    const number = Number(
+        String(value).replace(",", ".").replace(/[^\d.-]/g, "")
+    );
+
+    return Number.isFinite(number) && number > 0
+        ? number
+        : null;
+}
+
+function normalizeFashionGender(value) {
+    const gender = String(value || "")
+        .trim()
+        .toLowerCase();
+
+    const aliases = {
+        women: "female",
+        woman: "female",
+        nữ: "female",
+        men: "male",
+        man: "male",
+        nam: "male",
+        unisex: "unisex"
+    };
+
+    const normalized = aliases[gender] || gender;
+
+    return ["male", "female", "unisex"].includes(normalized)
+        ? normalized
+        : null;
+}
+
+
+function normalizeFashionData(row = {}) {
+    const styles = [
+        ...new Set(
+            parseList(row.styles)
+                .map(normalizeFashionStyle)
+                .filter(Boolean)
+        )
+    ];
+
+    const bodyShapes = normalizeFashionArray(
+        row.body_shapes,
+        ALLOWED_BODY_SHAPES
+    );
+
+    const skinTones = normalizeFashionArray(
+        row.skin_tones,
+        ALLOWED_SKIN_TONES
+    );
+
+    // Material là trường chuỗi, không phải JSON array.
+    const material = Array.isArray(row.material)
+        ? row.material
+            .map(value => String(value ?? "").trim())
+            .filter(Boolean)
+            .join(", ") || null
+        : cleanText(row.material) || null;
+
+    return {
+        garment_type: cleanText(row.garment_type) || null,
+
+        target_gender: normalizeFashionGender(
+            row.target_gender
+        ),
+
+        fit_type: cleanText(row.fit_type) || null,
+
+        material,
+
+        colors: normalizeFashionArray(row.colors),
+
+        styles,
+
+        body_shapes: bodyShapes,
+
+        skin_tones: skinTones,
+
+        sizes: normalizeFashionArray(row.sizes),
+
+        height_min_cm: normalizeFashionNumber(
+            row.height_min_cm
+        ),
+
+        height_max_cm: normalizeFashionNumber(
+            row.height_max_cm
+        ),
+
+        weight_min_kg: normalizeFashionNumber(
+            row.weight_min_kg
+        ),
+
+        weight_max_kg: normalizeFashionNumber(
+            row.weight_max_kg
+        )
+    };
+}
+
+
+async function syncFashionMetadata(
+    connection,
+    productId,
+    row,
+    categoryInfo
+) {
+    const [rows] = await connection.query(
+        `SELECT *
+         FROM affiliate_product_fashion
+         WHERE affiliate_product_id = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [productId]
+    );
+
+    const existing = rows[0] || {};
+
+    const confirmedFields = parseJson(
+        existing.confirmed_fields,
+        []
+    );
+
+    const confirmed = new Set(
+        Array.isArray(confirmedFields)
+            ? confirmedFields
+            : []
+    );
+
+    const oldSources = parseJson(
+        existing.field_sources,
+        {}
+    );
+
+    const oldConfidence = parseJson(
+        existing.field_confidence,
+        {}
+    );
+
+    const incoming = normalizeFashionData(row);
+
+    // =====================================================
+    // XÁC ĐỊNH GARMENT TYPE
+    // Ưu tiên dữ liệu import, category chỉ làm fallback.
+    // =====================================================
+
+    const categoryId = Number(
+        categoryInfo?.categoryId ||
+        categoryInfo?.id ||
+        row.categoryId ||
+        row.category_id ||
+        0
+    );
+
+    const categoryGarmentType = categoryId
+        ? mapCategoryToGarmentType(categoryId)
+        : null;
+
+    if (
+        !incoming.garment_type &&
+        categoryGarmentType
+    ) {
+        incoming.garment_type = categoryGarmentType;
+    }
+
+    // =====================================================
+    // CHUẨN HÓA MATERIAL THÀNH STRING
+    // =====================================================
+
+    if (Array.isArray(incoming.material)) {
+        incoming.material = incoming.material
+            .map(value => String(value).trim())
+            .filter(Boolean)
+            .join(", ") || null;
+    } else if (
+        incoming.material !== null &&
+        incoming.material !== undefined
+    ) {
+        incoming.material = String(
+            incoming.material
+        ).trim() || null;
+    }
+
+    // =====================================================
+    // FIELD CONFIGURATION
+    // =====================================================
+
+    const fields = [
+        "garment_type",
+        "target_gender",
+        "fit_type",
+        "material",
+        "colors",
+        "styles",
+        "body_shapes",
+        "skin_tones",
+        "sizes",
+        "height_min_cm",
+        "height_max_cm",
+        "weight_min_kg",
+        "weight_max_kg"
+    ];
+
+    const arrayFields = [
+        "colors",
+        "styles",
+        "body_shapes",
+        "skin_tones",
+        "sizes"
+    ];
+
+    const jsonFields = [...arrayFields];
+
+    const merged = {};
+    const sources = { ...oldSources };
+    const confidence = { ...oldConfidence };
+
+    // =====================================================
+    // MERGE DATA
+    // Ưu tiên:
+    // Admin confirmed > Import > Category fallback > Old data
+    // =====================================================
+
+    for (const field of fields) {
+        let oldValue = existing[field];
+        let newValue = incoming[field];
+
+        const isArrayField = arrayFields.includes(field);
+
+        // Parse dữ liệu JSON cũ trong database.
+        if (isArrayField) {
+            oldValue = parseJson(oldValue, []);
+
+            if (!Array.isArray(oldValue)) {
+                oldValue = [];
+            }
+        }
+
+        // Admin đã xác nhận thì tuyệt đối không ghi đè.
+        if (confirmed.has(field)) {
+            merged[field] = oldValue ?? (
+                isArrayField ? [] : null
+            );
+            continue;
+        }
+
+        // Material luôn là chuỗi.
+        if (field === "material") {
+            if (Array.isArray(newValue)) {
+                newValue = newValue
+                    .map(value => String(value).trim())
+                    .filter(Boolean)
+                    .join(", ") || null;
+            }
+
+            if (
+                newValue !== null &&
+                newValue !== undefined
+            ) {
+                newValue = String(newValue).trim() || null;
+            }
+        }
+
+        const hasIncoming = isArrayField
+            ? Array.isArray(newValue) && newValue.length > 0
+            : newValue !== null &&
+              newValue !== undefined &&
+              newValue !== "";
+
+        if (hasIncoming) {
+            merged[field] = newValue;
+
+            if (
+                field === "garment_type" &&
+                categoryGarmentType &&
+                newValue === categoryGarmentType &&
+                !row.garment_type
+            ) {
+                sources[field] = "category";
+                confidence[field] = 0.95;
+            } else {
+                sources[field] = "import";
+                confidence[field] = 0.85;
+            }
+        } else {
+            merged[field] = oldValue ?? (
+                isArrayField ? [] : null
+            );
+        }
+    }
+
+    // =====================================================
+    // BUILD DATABASE VALUES
+    // material là VARCHAR/TEXT, không JSON hóa.
+    // =====================================================
+
+    const fieldsToSave = [
+        ...fields,
+        "field_sources",
+        "field_confidence",
+        "confirmed_fields"
+    ];
+
+    const values = fieldsToSave.map(field => {
+        if (field === "field_sources") {
+            return json(sources);
+        }
+
+        if (field === "field_confidence") {
+            return json(confidence);
+        }
+
+        if (field === "confirmed_fields") {
+            return json([...confirmed]);
+        }
+
+        if (jsonFields.includes(field)) {
+            return json(merged[field] ?? []);
+        }
+
+        return merged[field] ?? null;
+    });
+
+    // =====================================================
+    // UPDATE EXISTING OR INSERT NEW
+    // =====================================================
+
+    if (rows.length) {
+        const assignments = fieldsToSave
+            .map(field => `\`${field}\` = ?`)
+            .join(", ");
+
+        await connection.query(
+            `UPDATE affiliate_product_fashion
+             SET ${assignments}
+             WHERE affiliate_product_id = ?`,
+            [...values, productId]
+        );
+    } else {
+        const columns = [
+            "affiliate_product_id",
+            ...fieldsToSave,
+            "analysis_status",
+            "review_status"
+        ];
+
+        await connection.query(
+            `INSERT INTO affiliate_product_fashion (
+                ${columns.map(field => `\`${field}\``).join(", ")}
+             ) VALUES (
+                ${columns.map(() => "?").join(", ")}
+             )`,
+            [
+                productId,
+                ...values,
+                "pending",
+                "not_reviewed"
+            ]
+        );
+    }
+}
+
+
 // =====================================================
 // NORMALIZE HELPERS
 // =====================================================
@@ -374,26 +835,124 @@ function normalizeProductRow(row = {}) {
 
     const data = normalizeRow(row);
 
+    const get = (...keys) => pick(data, ...keys);
+
+    function readText(keys, maxLength = 500) {
+        const value = get(...keys);
+
+        if (value === null || value === undefined || value === "") {
+            return null;
+        }
+
+        return cleanText(value, maxLength, keys[0]);
+    }
+
+    function readList(keys) {
+        const value = get(...keys);
+
+        if (value === null || value === undefined || value === "") {
+            return null;
+        }
+
+        if (Array.isArray(value)) {
+            return value
+                .map(item => String(item ?? "").trim())
+                .filter(Boolean);
+        }
+
+        const text = String(value).trim();
+
+        if (!text) return null;
+
+        // Hỗ trợ dữ liệu dạng JSON array.
+        if (text.startsWith("[") && text.endsWith("]")) {
+            try {
+                const parsed = JSON.parse(text);
+
+                if (Array.isArray(parsed)) {
+                    return parsed
+                        .map(item => String(item ?? "").trim())
+                        .filter(Boolean);
+                }
+            } catch (_) {
+                // Nếu không phải JSON hợp lệ, tiếp tục tách chuỗi.
+            }
+        }
+
+        return text
+            .split(/[;,|\n]/)
+            .map(item => item.trim())
+            .filter(Boolean);
+    }
+
+    function readNumber(keys) {
+        const value = get(...keys);
+
+        if (value === null || value === undefined || value === "") {
+            return null;
+        }
+
+        const normalized = String(value)
+            .trim()
+            .replace(/,/g, "")
+            .replace(/[^\d.-]/g, "");
+
+        if (!normalized || normalized === "-" || normalized === ".") {
+            return null;
+        }
+
+        const number = Number(normalized);
+
+        return Number.isFinite(number) ? number : null;
+    }
+
+    function addText(target, field, keys, maxLength = 500) {
+        const value = readText(keys, maxLength);
+
+        if (value !== null) {
+            target[field] = value;
+        }
+    }
+
+    function addList(target, field, keys) {
+        const value = readList(keys);
+
+        if (value !== null) {
+            target[field] = value;
+        }
+    }
+
+    function addNumber(target, field, keys) {
+        const value = readNumber(keys);
+
+        if (value !== null) {
+            target[field] = value;
+        }
+    }
+
+    // =====================================================
+    // THÔNG TIN SẢN PHẨM CƠ BẢN
+    // =====================================================
+
     const productId = cleanText(
-        pick(data, "productId", "product_id"),
+        get("productId", "product_id"),
         100,
         "productId"
     );
 
     const skuId = cleanText(
-        pick(data, "skuId", "sku_id"),
+        get("skuId", "sku_id"),
         100,
         "skuId"
     );
 
     const title = cleanText(
-        pick(data, "title", "productName", "product_name"),
+        get("title", "productName", "product_name"),
         500,
         "title"
     );
 
-    const rawCategory = pick(
-        data,
+    const rawCategory = get(
         "category",
         "categoryName",
         "category_name",
@@ -407,8 +966,7 @@ function normalizeProductRow(row = {}) {
 
     const category = cleanText(rawCategory, 500, "category");
 
-    const rawDescription = pick(
-        data,
+    const rawDescription = get(
         "shortDescription",
         "short_description",
         "description",
@@ -423,7 +981,7 @@ function normalizeProductRow(row = {}) {
     );
 
     const rawCurrency = cleanText(
-        pick(data, "currency"),
+        get("currency"),
         10,
         "currency"
     );
@@ -432,23 +990,20 @@ function normalizeProductRow(row = {}) {
         ? rawCurrency.toUpperCase()
         : "VND";
 
-    const rawPrice = pick(data, "price");
+    const rawPrice = get("price");
 
-    const rawImage = pick(
-        data,
+    const rawImage = get(
         "image",
         "imageUrl",
         "image_url"
     );
 
-    const rawAffiliateLink = pick(
-        data,
+    const rawAffiliateLink = get(
         "affiliateLink",
         "affiliate_link"
     );
 
-    const rawFinalUrl = pick(
-        data,
+    const rawFinalUrl = get(
         "finalUrl",
         "final_url"
     );
@@ -471,8 +1026,13 @@ function normalizeProductRow(row = {}) {
         title
     };
 
-    if (category !== null) result.category = category;
-    if (rawCurrency) result.currency = currency;
+    if (category !== null) {
+        result.category = category;
+    }
+
+    if (rawCurrency) {
+        result.currency = currency;
+    }
 
     if (shortDescription !== null) {
         result.shortDescription = shortDescription;
@@ -503,9 +1063,151 @@ function normalizeProductRow(row = {}) {
         );
     }
 
+    // =====================================================
+    // THÔNG TIN THƯƠNG MẠI
+    // =====================================================
+
+    addText(result, "categoryId", [
+        "categoryId",
+        "category_id"
+    ], 100);
+
+    addNumber(result, "originalPrice", [
+        "originalPrice",
+        "original_price"
+    ]);
+
+    addNumber(result, "discount", [
+        "discount"
+    ]);
+
+    addNumber(result, "soldCount", [
+        "soldCount",
+        "sold_count"
+    ]);
+
+    addNumber(result, "rating", [
+        "rating"
+    ]);
+
+    addNumber(result, "reviewCount", [
+        "reviewCount",
+        "review_count"
+    ]);
+
+    addText(result, "shopName", [
+        "shopName",
+        "shop_name"
+    ]);
+
+    addNumber(result, "shopRating", [
+        "shopRating",
+        "shop_rating"
+    ]);
+
+    addText(result, "brand", [
+        "brand"
+    ]);
+
+    addList(result, "images", [
+        "images",
+        "imageList",
+        "image_list"
+    ]);
+
+    // =====================================================
+    // TRẠNG THÁI NỘI DUNG
+    // =====================================================
+
+    addText(result, "youtubeStatus", [
+        "youtubeStatus",
+        "youtube_status"
+    ], 100);
+
+    addText(result, "facebookStatus", [
+        "facebookStatus",
+        "facebook_status"
+    ], 100);
+
+    addText(result, "videoStatus", [
+        "videoStatus",
+        "video_status"
+    ], 100);
+
+    // =====================================================
+    // DỮ LIỆU FASHION ANALYZER
+    // =====================================================
+
+    addText(result, "garment_type", [
+        "garment_type",
+        "garmentType"
+    ], 100);
+
+    addText(result, "target_gender", [
+        "target_gender",
+        "targetGender",
+        "gender"
+    ], 50);
+
+    addText(result, "fit_type", [
+        "fit_type",
+        "fitType"
+    ], 100);
+
+    // Material là trường đơn, không chuyển thành JSON array.
+    addText(result, "material", [
+        "material"
+    ], 500);
+
+    addList(result, "styles", [
+        "styles",
+        "style"
+    ]);
+
+    addList(result, "colors", [
+        "colors",
+        "color"
+    ]);
+
+    addList(result, "sizes", [
+        "sizes",
+        "size"
+    ]);
+
+    addList(result, "body_shapes", [
+        "body_shapes",
+        "bodyShapes",
+        "body_shape"
+    ]);
+
+    addList(result, "skin_tones", [
+        "skin_tones",
+        "skinTones",
+        "skin_tone"
+    ]);
+
+    addNumber(result, "height_min_cm", [
+        "height_min_cm",
+        "heightMinCm"
+    ]);
+
+    addNumber(result, "height_max_cm", [
+        "height_max_cm",
+        "heightMaxCm"
+    ]);
+
+    addNumber(result, "weight_min_kg", [
+        "weight_min_kg",
+        "weightMinKg"
+    ]);
+
+    addNumber(result, "weight_max_kg", [
+        "weight_max_kg",
+        "weightMaxKg"
+    ]);
+
     return result;
 }
-
 // =====================================================
 // NETWORK
 // =====================================================
@@ -1437,8 +2139,9 @@ async function backfillFashionGarmentTypes() {
         summary.total = products.length;
 
         for (const product of products) {
+            // Sử dụng category_id thực tế của sản phẩm.
             const garmentType = mapCategoryToGarmentType(
-                categoryInfo?.categoryId
+                product.category_id
             );
 
             if (!garmentType) {
@@ -1473,6 +2176,7 @@ async function backfillFashionGarmentTypes() {
                 []
             );
 
+            // Không ghi đè dữ liệu admin đã xác nhận.
             if (
                 Array.isArray(confirmedFields) &&
                 confirmedFields.includes("garment_type")
@@ -1767,16 +2471,17 @@ async function commitProductsImport(rows, options = {}) {
                     }
 
                     // Đồng bộ Fashion trong cùng transaction.
-                    const fashionChanged =
-                        await syncFashionGarmentType(
-                            conn,
-                            existing.id,
-                            categoryInfo
-                        );
+                    // Đồng bộ toàn bộ Fashion metadata trong cùng transaction.
+                    await syncFashionMetadata(
+                        conn,
+                        existing.id,
+                        rows[index],
+                        categoryInfo
+                    );
 
-                    if (
-                        Object.keys(updateData).length ||
-                        fashionChanged
+                   if (
+    Object.keys(updateData).length ||
+                        true
                     ) {
                         await conn.commit();
                         transactionStarted = false;
@@ -1832,11 +2537,12 @@ async function commitProductsImport(rows, options = {}) {
                         0
                     );
 
-                    // Ghi garment_type trước COMMIT.
+                    // Ghi toàn bộ Fashion metadata trước COMMIT.
                     if (fashionProductId) {
-                        await syncFashionGarmentType(
+                        await syncFashionMetadata(
                             conn,
                             fashionProductId,
+                            rows[index],
                             categoryInfo
                         );
                     }

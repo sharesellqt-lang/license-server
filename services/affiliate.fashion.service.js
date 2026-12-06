@@ -148,19 +148,84 @@ async function claimNextJob(workerName = "fashion-worker") {
     try {
         await connection.beginTransaction();
 
+        // 1. Đánh dấu failed các job đã hết số lần thử
+        // nhưng vẫn còn queued hoặc processing do worker bị mất.
+        await connection.query(
+            `UPDATE affiliate_product_fashion f
+             INNER JOIN affiliate_fashion_analysis_jobs j
+                ON j.affiliate_product_id = f.affiliate_product_id
+             SET f.analysis_status = 'failed'
+             WHERE j.attempts >= ?
+               AND (
+                    (
+                        j.status = 'queued'
+                        AND j.available_at <= NOW()
+                    )
+                    OR
+                    (
+                        j.status = 'processing'
+                        AND (
+                            j.locked_until IS NULL
+                            OR j.locked_until <= NOW()
+                        )
+                    )
+               )
+               AND f.analysis_status NOT IN ('partial', 'completed')`,
+            [MAX_ATTEMPTS]
+        );
+
+        await connection.query(
+            `UPDATE affiliate_fashion_analysis_jobs
+             SET
+                status = 'failed',
+                last_error = COALESCE(
+                    last_error,
+                    'Maximum analysis attempts exceeded'
+                ),
+                locked_by = NULL,
+                locked_until = NULL
+             WHERE attempts >= ?
+               AND (
+                    (
+                        status = 'queued'
+                        AND available_at <= NOW()
+                    )
+                    OR
+                    (
+                        status = 'processing'
+                        AND (
+                            locked_until IS NULL
+                            OR locked_until <= NOW()
+                        )
+                    )
+               )`,
+            [MAX_ATTEMPTS]
+        );
+
+        // 2. Lấy job hợp lệ.
+        // SKIP LOCKED ngăn nhiều worker lấy cùng một job.
         const [rows] = await connection.query(
             `SELECT *
              FROM affiliate_fashion_analysis_jobs
-             WHERE (
-                status = 'queued'
-                AND available_at <= NOW()
-             ) OR (
-                status = 'processing'
-                AND locked_until < NOW()
-             )
+             WHERE attempts < ?
+               AND (
+                    (
+                        status = 'queued'
+                        AND available_at <= NOW()
+                    )
+                    OR
+                    (
+                        status = 'processing'
+                        AND (
+                            locked_until IS NULL
+                            OR locked_until <= NOW()
+                        )
+                    )
+               )
              ORDER BY available_at ASC, id ASC
              LIMIT 1
-             FOR UPDATE SKIP LOCKED`
+             FOR UPDATE SKIP LOCKED`,
+            [MAX_ATTEMPTS]
         );
 
         if (!rows.length) {
@@ -170,6 +235,7 @@ async function claimNextJob(workerName = "fashion-worker") {
 
         const job = rows[0];
 
+        // 3. Claim job và gia hạn lease.
         await connection.query(
             `UPDATE affiliate_fashion_analysis_jobs
              SET
@@ -177,16 +243,25 @@ async function claimNextJob(workerName = "fashion-worker") {
                 attempts = attempts + 1,
                 started_at = NOW(),
                 locked_by = ?,
-                locked_until = DATE_ADD(NOW(), INTERVAL ? MINUTE),
+                locked_until = DATE_ADD(
+                    NOW(),
+                    INTERVAL ? MINUTE
+                ),
                 last_error = NULL
              WHERE id = ?`,
             [workerName, LOCK_MINUTES, job.id]
         );
 
+        // 4. Chỉ cập nhật trạng thái processing nếu chưa có
+        // kết quả phân tích partial/completed cần được bảo toàn.
         await connection.query(
             `UPDATE affiliate_product_fashion
              SET analysis_status = 'processing'
-             WHERE affiliate_product_id = ?`,
+             WHERE affiliate_product_id = ?
+               AND (
+                    analysis_status IS NULL
+                    OR analysis_status NOT IN ('partial', 'completed')
+               )`,
             [job.affiliate_product_id]
         );
 
@@ -194,6 +269,7 @@ async function claimNextJob(workerName = "fashion-worker") {
 
         return {
             ...job,
+            status: "processing",
             attempts: Number(job.attempts || 0) + 1,
             locked_by: workerName
         };
@@ -201,19 +277,35 @@ async function claimNextJob(workerName = "fashion-worker") {
     } catch (error) {
         await connection.rollback();
         throw error;
+
     } finally {
         connection.release();
     }
 }
 
+async function renewJobLock(jobId, workerName = "fashion-worker") {
+    const [result] = await db.query(
+        `UPDATE affiliate_fashion_analysis_jobs
+         SET locked_until = DATE_ADD(NOW(), INTERVAL ? MINUTE)
+         WHERE id = ?
+           AND status = 'processing'
+           AND locked_by = ?
+           AND locked_until > NOW()`,
+        [LOCK_MINUTES, jobId, workerName]
+    );
+
+    return result.affectedRows === 1;
+}
 // =========================================================
 // MERGE ANALYSIS
 // Không ghi đè field được admin xác nhận.
 // =========================================================
 
 
+
 function mergeAnalysis(existingRow, analysis) {
     const existing = existingRow || {};
+    const analyzed = analysis?.result || {};
 
     const confirmedFields = parseJson(
         existing.confirmed_fields,
@@ -236,6 +328,9 @@ function mergeAnalysis(existingRow, analysis) {
         {}
     );
 
+    const analysisSources = analysis?.field_sources || {};
+    const analysisConfidence = analysis?.field_confidence || {};
+
     const nextSources = { ...oldSources };
     const nextConfidence = { ...oldConfidence };
 
@@ -243,16 +338,15 @@ function mergeAnalysis(existingRow, analysis) {
 
     for (const field of analyzer.FIELD_NAMES) {
         const oldValue = existing[field];
-        const newValue = analysis.result[field];
+        const newValue = analyzed[field];
 
-        // Dữ liệu admin xác nhận luôn được ưu tiên cao nhất.
+        // 1. Admin xác nhận: giữ nguyên dữ liệu và metadata.
         if (confirmed.has(field)) {
-            merged[field] = oldValue;
+            merged[field] = oldValue ?? null;
             continue;
         }
 
-        // garment_type được ánh xạ từ danh mục:
-        // giữ nguyên, không để Analyzer ghi đè.
+        // 2. garment_type từ category không bị AI ghi đè.
         if (
             field === "garment_type" &&
             oldSources[field] === "category" &&
@@ -262,25 +356,49 @@ function mergeAnalysis(existingRow, analysis) {
             continue;
         }
 
+        // 3. Dữ liệu import có giá trị được ưu tiên hơn AI.
+        if (
+            oldSources[field] === "import" &&
+            hasValue(oldValue)
+        ) {
+            merged[field] = oldValue;
+            continue;
+        }
+
+        // 4. AI chỉ bổ sung hoặc cập nhật trường chưa được bảo vệ.
         if (hasValue(newValue)) {
             merged[field] = newValue;
+
             nextSources[field] =
-                analysis.field_sources[field] || "rule";
+                analysisSources[field] || "rule";
 
             nextConfidence[field] =
-                analysis.field_confidence[field] || 0;
+                Number(analysisConfidence[field] || 0);
         } else {
-            merged[field] = oldValue ?? null;
+            // Không có kết quả mới: giữ nguyên dữ liệu và metadata.
+            merged[field] = oldValue ?? (
+                Array.isArray(oldValue) ? [] : null
+            );
         }
     }
 
-    const known = analyzer.FIELD_NAMES.filter(
+    // =====================================================
+    // CONFIDENCE SCORE
+    // Tính trên các trường có dữ liệu.
+    // Coverage được quản lý riêng.
+    // =====================================================
+
+    const knownFields = analyzer.FIELD_NAMES.filter(
         field => hasValue(merged[field])
     );
 
-    const scoreValues = known.map(
-        field => Number(nextConfidence[field] || 0)
-    );
+    const scoreValues = knownFields.map(field => {
+        const score = Number(nextConfidence[field] || 0);
+
+        return Number.isFinite(score)
+            ? score
+            : 0;
+    });
 
     const confidenceScore = scoreValues.length
         ? Math.round(
@@ -341,6 +459,10 @@ async function processJob(job) {
 
         const existing = metadataRows[0] || {};
 
+        // -------------------------------------------------
+        // ANALYZE AND MERGE
+        // -------------------------------------------------
+
         const analysis = analyzer.analyzeProduct(product);
         const merged = mergeAnalysis(existing, analysis);
 
@@ -348,9 +470,15 @@ async function processJob(job) {
             field => hasValue(merged[field])
         );
 
+        const confirmedFields = Array.isArray(
+            merged.confirmed_fields
+        )
+            ? merged.confirmed_fields
+            : [];
+
         const allFieldsConfirmed =
             analyzer.FIELD_NAMES.every(field =>
-                merged.confirmed_fields.includes(field)
+                confirmedFields.includes(field)
             );
 
         const reviewStatus = allFieldsConfirmed
@@ -362,6 +490,18 @@ async function processJob(job) {
         const analysisStatus = knownFields.length
             ? "partial"
             : "completed";
+
+        // -------------------------------------------------
+        // BUILD DATABASE VALUES
+        // -------------------------------------------------
+
+        const jsonFields = [
+            "colors",
+            "styles",
+            "body_shapes",
+            "skin_tones",
+            "sizes"
+        ];
 
         const fields = [
             ...analyzer.FIELD_NAMES,
@@ -377,20 +517,19 @@ async function processJob(job) {
                 field === "field_sources" ||
                 field === "field_confidence" ||
                 field === "confirmed_fields" ||
-                [
-                    "colors",
-                    "styles",
-                    "body_shapes",
-                    "skin_tones",
-                    "sizes",
-                    "attributes"
-                ].includes(field)
+                jsonFields.includes(field)
             ) {
-                return json(value);
+                return json(value ?? (
+                    jsonFields.includes(field) ? [] : {}
+                ));
             }
 
             return value ?? null;
         });
+
+        // -------------------------------------------------
+        // UPDATE EXISTING METADATA
+        // -------------------------------------------------
 
         if (metadataRows.length) {
             const assignments = fields
@@ -418,6 +557,10 @@ async function processJob(job) {
                 ]
             );
         } else {
+            // -------------------------------------------------
+            // INSERT NEW METADATA
+            // -------------------------------------------------
+
             const columns = [
                 "affiliate_product_id",
                 ...fields,
@@ -428,12 +571,12 @@ async function processJob(job) {
                 "analyzed_at"
             ];
 
-            const placeholders = columns.map(() => "?").join(", ");
-
             await connection.query(
                 `INSERT INTO affiliate_product_fashion (
                     ${columns.map(field => `\`${field}\``).join(", ")}
-                 ) VALUES (${placeholders})`,
+                 ) VALUES (
+                    ${columns.map(() => "?").join(", ")}
+                 )`,
                 [
                     product.id,
                     ...values,
@@ -445,6 +588,10 @@ async function processJob(job) {
                 ]
             );
         }
+
+        // -------------------------------------------------
+        // ANALYSIS LOG
+        // -------------------------------------------------
 
         await connection.query(
             `INSERT INTO affiliate_fashion_analysis_logs (
@@ -472,6 +619,10 @@ async function processJob(job) {
                 Date.now() - startedAt
             ]
         );
+
+        // -------------------------------------------------
+        // COMPLETE JOB
+        // -------------------------------------------------
 
         await connection.query(
             `UPDATE affiliate_fashion_analysis_jobs
@@ -502,9 +653,14 @@ async function processJob(job) {
         ).slice(0, 5000);
 
         const attempts = Number(job.attempts || 1);
+
         const exhausted = attempts >= Number(
             job.max_attempts || MAX_ATTEMPTS
         );
+
+        // -------------------------------------------------
+        // UPDATE JOB RETRY STATUS
+        // -------------------------------------------------
 
         await db.query(
             `UPDATE affiliate_fashion_analysis_jobs
@@ -530,18 +686,24 @@ async function processJob(job) {
             ]
         );
 
-        await db.query(
-            `UPDATE affiliate_product_fashion
-             SET
-                analysis_status = ?,
-                analysis_error = ?
-             WHERE affiliate_product_id = ?`,
-            [
-                exhausted ? "failed" : "pending",
-                message,
-                job.affiliate_product_id
-            ]
-        );
+        // Không ghi đè dữ liệu Fashion hiện tại.
+        // Chỉ cập nhật trạng thái lỗi nếu đã hết lượt thử.
+        if (exhausted) {
+            await db.query(
+                `UPDATE affiliate_product_fashion
+                 SET
+                    analysis_error = ?
+                 WHERE affiliate_product_id = ?`,
+                [
+                    message,
+                    job.affiliate_product_id
+                ]
+            );
+        }
+
+        // -------------------------------------------------
+        // FAILURE LOG
+        // -------------------------------------------------
 
         await db.query(
             `INSERT INTO affiliate_fashion_analysis_logs (
@@ -592,6 +754,7 @@ async function processNextJob(workerName) {
 module.exports = {
     enqueueAnalysisJob,
     claimNextJob,
+    renewJobLock,
     processJob,
     processNextJob
 };
