@@ -654,10 +654,16 @@ async function reanalyzeAllProducts(adminUserId) {
         stats
     };
 }
+
+
 module.exports = {
+    // Giữ nguyên các hàm đang có
     listProducts,
     getProductDetail,
     updateFields,
     confirmFields,
-    reanalyzeProduct
+    reanalyzeProduct,
+
+    // Thêm hàm này
+    reanalyzeAllProducts
 };
