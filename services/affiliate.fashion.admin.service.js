@@ -570,10 +570,13 @@ async function reanalyzeProduct(productId, adminUserId, note = null) {
         throw new Error("AFFILIATE_PRODUCT_NOT_FOUND");
     }
 
-    const result = await fashionService.enqueueAnalysisJob(productId, {
-        jobType: "reanalyze",
-        requestedBy: adminUserId || null
-    });
+ const result = await fashionService.enqueueAnalysisJob(productId, {
+    reanalyze: true,
+    payload: {
+        requestedBy: adminUserId || null,
+        note: note || null
+    }
+});
 
     await queryRows(
         db,
