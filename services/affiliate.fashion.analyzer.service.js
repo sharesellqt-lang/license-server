@@ -400,7 +400,7 @@ function analyzeProduct(product = {}) {
     // -----------------------------------------------------
     // STYLE
     // Ưu tiên phong cách nhận diện trực tiếp từ nội dung.
-    // Chỉ dùng phong cách mặc định khi không có kết quả.
+    // Chỉ dùng phong cách mặc định khi không nhận diện được.
     // -----------------------------------------------------
 
     const styleRules = [
@@ -409,16 +409,14 @@ function analyzeProduct(product = {}) {
             [
                 "thể thao",
                 "the thao",
-                "sport",
                 "sportswear",
+                "sport style",
                 "gym",
                 "yoga",
                 "aerobic",
                 "zumba",
                 "running",
-                "cycling",
-                "năng động",
-                "nang dong"
+                "cycling"
             ]
         ],
         [
@@ -429,6 +427,8 @@ function analyzeProduct(product = {}) {
                 "hang ngay",
                 "mặc nhà",
                 "mac nha",
+                "đồ mặc nhà",
+                "do mac nha",
                 "đi chơi",
                 "di choi",
                 "thoải mái",
@@ -441,12 +441,12 @@ function analyzeProduct(product = {}) {
                 "công sở",
                 "cong so",
                 "office",
+                "mặc đi làm",
+                "mac di lam",
                 "thanh lịch",
                 "thanh lich",
                 "sang trọng",
                 "sang trong",
-                "cao cấp",
-                "cao cap",
                 "elegant",
                 "quý phái",
                 "quy phai"
@@ -468,9 +468,7 @@ function analyzeProduct(product = {}) {
             [
                 "minimalist",
                 "tối giản",
-                "toi gian",
-                "đơn giản",
-                "don gian"
+                "toi gian"
             ]
         ],
         [
@@ -507,7 +505,6 @@ function analyzeProduct(product = {}) {
             setField("styles", inferredStyles, 0.65);
         }
     }
-
     // -----------------------------------------------------
     // SIZES
     // Hỗ trợ XS đến 5XL, bao gồm 2XL, 3XL, 4XL.
