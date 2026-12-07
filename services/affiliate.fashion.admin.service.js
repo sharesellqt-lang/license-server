@@ -606,6 +606,52 @@ async function reanalyzeProduct(productId, adminUserId, note = null) {
     };
 }
 
+async function reanalyzeAllProducts(adminUserId) {
+    const [rows] = await db.query(
+        `
+        SELECT id
+        FROM affiliate_products
+        ORDER BY id ASC
+        `
+    );
+
+    const stats = {
+        total: rows.length,
+        queued: 0,
+        alreadyQueued: 0,
+        failed: 0
+    };
+
+    for (const row of rows) {
+        try {
+            const result = await fashionService.enqueueAnalysisJob(
+                row.id,
+                {
+                    reanalyze: true
+                }
+            );
+
+            if (result.status === "already_queued") {
+                stats.alreadyQueued++;
+            } else {
+                stats.queued++;
+            }
+        } catch (error) {
+            stats.failed++;
+
+            console.error(
+                "[FASHION REANALYZE ALL]",
+                row.id,
+                error.message
+            );
+        }
+    }
+
+    return {
+        success: true,
+        stats
+    };
+}
 module.exports = {
     listProducts,
     getProductDetail,

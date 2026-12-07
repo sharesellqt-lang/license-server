@@ -96,6 +96,31 @@ router.get(
 );
 
 // =====================================================
+// POST /api/affiliate/admin/fashion/reanalyze-all
+// Đưa toàn bộ sản phẩm vào hàng đợi phân tích lại
+// =====================================================
+
+router.post(
+    "/reanalyze-all",
+    canManage,
+    async (req, res) => {
+        try {
+            const result =
+                await fashionAdminService.reanalyzeAllProducts(
+                    req.user.id
+                );
+
+            return res.json({
+                success: true,
+                message: "FASHION_REANALYSIS_ALL_QUEUED",
+                ...result
+            });
+        } catch (error) {
+            return handleError(res, error);
+        }
+    }
+);
+// =====================================================
 // GET /api/affiliate/admin/fashion/products/:productId
 // Chi tiết metadata + lịch sử phân tích/duyệt
 // =====================================================
