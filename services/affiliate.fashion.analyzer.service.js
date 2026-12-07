@@ -146,7 +146,11 @@ function analyzeProduct(product = {}) {
                 "áo thun",
                 "ao thun",
                 "áo phông",
-                "ao phong"
+                "ao phong",
+                "áo polo",
+                "ao polo",
+                "polo shirt",
+                "polo"
             ]
         },
         {
@@ -395,7 +399,8 @@ function analyzeProduct(product = {}) {
 
     // -----------------------------------------------------
     // STYLE
-    // Chỉ trả về 6 giá trị chuẩn của hệ thống.
+    // Ưu tiên phong cách nhận diện trực tiếp từ nội dung.
+    // Chỉ dùng phong cách mặc định khi không có kết quả.
     // -----------------------------------------------------
 
     const styleRules = [
@@ -411,7 +416,9 @@ function analyzeProduct(product = {}) {
                 "aerobic",
                 "zumba",
                 "running",
-                "cycling"
+                "cycling",
+                "năng động",
+                "nang dong"
             ]
         ],
         [
@@ -419,7 +426,13 @@ function analyzeProduct(product = {}) {
             [
                 "casual",
                 "hằng ngày",
-                "hang ngay"
+                "hang ngay",
+                "mặc nhà",
+                "mac nha",
+                "đi chơi",
+                "di choi",
+                "thoải mái",
+                "thoai mai"
             ]
         ],
         [
@@ -430,7 +443,13 @@ function analyzeProduct(product = {}) {
                 "office",
                 "thanh lịch",
                 "thanh lich",
-                "elegant"
+                "sang trọng",
+                "sang trong",
+                "cao cấp",
+                "cao cap",
+                "elegant",
+                "quý phái",
+                "quy phai"
             ]
         ],
         [
@@ -438,7 +457,10 @@ function analyzeProduct(product = {}) {
             [
                 "streetwear",
                 "đường phố",
-                "duong pho"
+                "duong pho",
+                "hip hop",
+                "bụi bặm",
+                "bui bam"
             ]
         ],
         [
@@ -446,14 +468,18 @@ function analyzeProduct(product = {}) {
             [
                 "minimalist",
                 "tối giản",
-                "toi gian"
+                "toi gian",
+                "đơn giản",
+                "don gian"
             ]
         ],
         [
             "vintage",
             [
                 "vintage",
-                "retro"
+                "retro",
+                "cổ điển",
+                "co dien"
             ]
         ]
     ];
@@ -469,19 +495,18 @@ function analyzeProduct(product = {}) {
         }
     }
 
- if (styles.length) {
-    // Ưu tiên phong cách nhận diện trực tiếp từ nội dung.
-    setField("styles", unique(styles), 0.7);
-} else {
-    // Không có từ khóa phong cách thì suy luận từ loại trang phục.
-    const inferredStyles = inferStylesFromGarmentType(
-        result.garment_type
-    );
+    if (styles.length > 0) {
+        setField("styles", unique(styles), 0.8);
+    } else {
+        const inferredStyles =
+            inferStylesFromGarmentType(
+                result.garment_type
+            );
 
-    if (inferredStyles.length) {
-        setField("styles", inferredStyles, 0.65);
+        if (inferredStyles.length > 0) {
+            setField("styles", inferredStyles, 0.65);
+        }
     }
-}
 
     // -----------------------------------------------------
     // SIZES
