@@ -607,12 +607,14 @@ async function reanalyzeProduct(productId, adminUserId, note = null) {
 }
 
 async function reanalyzeAllProducts(adminUserId) {
-    const [rows] = await db.query(
+    const rows = await queryRows(
+        db,
         `
         SELECT id
         FROM affiliate_products
         ORDER BY id ASC
-        `
+        `,
+        []
     );
 
     const stats = {
