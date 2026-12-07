@@ -28,6 +28,37 @@ const ALLOWED_STYLES = [
     "vintage"
 ];
 
+
+const GARMENT_STYLE_RULES = {
+    outfit_set: ["casual", "elegant", "minimalist"],
+    ao_dai: ["elegant", "vintage"],
+    t_shirt: ["casual", "sporty", "streetwear"],
+    shirt: ["casual", "elegant", "minimalist"],
+    hoodie: ["streetwear", "sporty", "casual"],
+    jacket: ["casual", "streetwear", "sporty"],
+    sweater: ["casual", "minimalist", "elegant"],
+    trousers: ["casual", "elegant", "minimalist"],
+    jeans: ["casual", "streetwear", "vintage"],
+    shorts: ["casual", "sporty", "streetwear"],
+    dress: ["elegant", "casual", "vintage"],
+    skirt: ["elegant", "casual", "vintage"],
+    sleepwear: ["casual", "minimalist"],
+    underwear: ["minimalist", "sporty"],
+    religious_clothing: ["minimalist", "casual"],
+    wedding_dress: ["elegant", "vintage"],
+    kids_clothing: ["casual", "sporty"]
+};
+
+function inferStylesFromGarmentType(garmentType) {
+    const type = String(garmentType || "")
+        .trim()
+        .toLowerCase();
+
+    return GARMENT_STYLE_RULES[type]
+        ? [...GARMENT_STYLE_RULES[type]]
+        : [];
+}
+
 function cleanText(value) {
     return String(value ?? "")
         .normalize("NFC")
@@ -438,9 +469,19 @@ function analyzeProduct(product = {}) {
         }
     }
 
-    if (styles.length) {
-        setField("styles", unique(styles), 0.7);
+ if (styles.length) {
+    // Ưu tiên phong cách nhận diện trực tiếp từ nội dung.
+    setField("styles", unique(styles), 0.7);
+} else {
+    // Không có từ khóa phong cách thì suy luận từ loại trang phục.
+    const inferredStyles = inferStylesFromGarmentType(
+        result.garment_type
+    );
+
+    if (inferredStyles.length) {
+        setField("styles", inferredStyles, 0.65);
     }
+}
 
     // -----------------------------------------------------
     // SIZES
@@ -514,5 +555,6 @@ function analyzeProduct(product = {}) {
 module.exports = {
     ANALYZER_VERSION,
     FIELD_NAMES,
-    analyzeProduct
+    analyzeProduct,
+    inferStylesFromGarmentType
 };

@@ -43,36 +43,9 @@ function hasValue(value) {
         (!Array.isArray(value) || value.length > 0);
 }
 
-const GARMENT_STYLE_RULES = {
-    outfit_set: ["casual", "elegant", "minimalist"],
-    ao_dai: ["elegant", "vintage"],
-    t_shirt: ["casual", "sporty", "streetwear"],
-    shirt: ["casual", "elegant", "minimalist"],
-    hoodie: ["streetwear", "sporty", "casual"],
-    jacket: ["casual", "streetwear", "sporty"],
-    sweater: ["casual", "minimalist", "elegant"],
-    trousers: ["casual", "elegant", "minimalist"],
-    jeans: ["casual", "streetwear", "vintage"],
-    shorts: ["casual", "sporty", "streetwear"],
-    dress: ["elegant", "casual", "vintage"],
-    skirt: ["elegant", "casual", "vintage"],
-    sleepwear: ["casual", "minimalist"],
-    underwear: ["minimalist", "sporty"],
-    religious_clothing: ["minimalist", "casual"],
-    wedding_dress: ["elegant", "vintage"],
-    kids_clothing: ["casual", "sporty"]
-};
 
-function inferStylesFromGarmentType(garmentType) {
-    const type = String(garmentType || "")
-        .trim()
-        .toLowerCase();
-
-    return GARMENT_STYLE_RULES[type]
-        ? [...GARMENT_STYLE_RULES[type]]
-        : [];
-}
-
+const inferStylesFromGarmentType =
+    analyzer.inferStylesFromGarmentType;
 
 async function backfillFashionStyles(options = {}) {
     const batchSize = Math.min(
