@@ -8,6 +8,8 @@ const auth = require("../middleware/auth");
 const requireContributorPermission = require("../middleware/requireContributorPermission");
 
 const fashionAdminService = require("../services/affiliate.fashion.admin.service");
+const fashionService =
+    require("../services/affiliate.fashion.service");
 
 router.use(auth);
 
@@ -176,6 +178,34 @@ router.post(
                 message: "FASHION_METADATA_CONFIRMED",
                 product: result
             });
+        } catch (error) {
+            return handleError(res, error);
+        }
+    }
+);
+
+
+// =====================================================
+// POST /api/affiliate/admin/fashion/backfill-styles
+// Ánh xạ styles cho dữ liệu Fashion đã tồn tại
+// =====================================================
+
+router.post(
+    "/backfill-styles",
+    canManage,
+    async (req, res) => {
+        try {
+            const result =
+                await fashionService.backfillFashionStyles({
+                    batchSize: 100
+                });
+
+            return res.json({
+                success: true,
+                message: "FASHION_STYLE_BACKFILL_COMPLETED",
+                stats: result
+            });
+
         } catch (error) {
             return handleError(res, error);
         }
