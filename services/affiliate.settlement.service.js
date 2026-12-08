@@ -3483,12 +3483,10 @@ async function confirmOrderPayment(orderId, payload = {}, actorId) {
     }
 }
 
+
 async function getOrderPaymentReview(options = {}) {
     const page = Math.max(1, Number(options.page) || 1);
-    const limit = Math.min(
-        100,
-        Math.max(1, Number(options.limit) || 20)
-    );
+    const limit = Math.min(100, Math.max(1, Number(options.limit) || 20));
     const offset = (page - 1) * limit;
 
     const conditions = [];
@@ -3511,9 +3509,7 @@ async function getOrderPaymentReview(options = {}) {
 
     if (options.paymentStatus) {
         conditions.push("LOWER(TRIM(o.payment_status)) = ?");
-        params.push(
-            String(options.paymentStatus).trim().toLowerCase()
-        );
+        params.push(String(options.paymentStatus).trim().toLowerCase());
     }
 
     if (options.search) {
@@ -3522,18 +3518,12 @@ async function getOrderPaymentReview(options = {}) {
             OR o.external_checkout_id LIKE ?
             OR o.external_sub_order_id LIKE ?
             OR o.product_name LIKE ?
+            OR o.sub_id_1 LIKE ?
             OR c.click_code LIKE ?
         )`);
 
         const keyword = `%${options.search}%`;
-
-        params.push(
-            keyword,
-            keyword,
-            keyword,
-            keyword,
-            keyword
-        );
+        params.push(keyword, keyword, keyword, keyword, keyword, keyword);
     }
 
     const whereSql = conditions.length
@@ -3549,59 +3539,47 @@ async function getOrderPaymentReview(options = {}) {
             o.external_checkout_id,
             o.external_sub_order_id,
             o.product_name,
+            o.product_external_id,
             o.order_status,
             o.payment_status,
             o.payment_advice_id,
+            o.payment_bill_period,
             o.currency,
             o.payout,
             o.validity,
             o.returned_time,
-            o.click_id,
-            o.sub_id_1,
-            o.attribution_status,
 
+            o.sub_id_1,
+            o.sub_id_2,
+            o.sub_id_3,
+            o.sub_id_4,
+
+            c.id AS click_id,
             c.user_id,
             c.click_code,
-            c.tracking_sub_id,
+            c.product_id AS click_product_id,
             c.network_id AS click_network_id,
 
             s.id AS settlement_id,
             s.status AS settlement_status,
 
-            si.item_count AS settlement_item_count,
-            si.item_id AS settlement_item_id,
-            si.amount AS settlement_item_amount,
-            si.currency AS item_currency,
-            si.reconciliation_status AS item_status,
+            bill.approved_commission,
+            bill.currency AS bill_currency,
+            bill.payment_status AS bill_payment_status,
+            bill.payment_bill_period,
+            bill.bill_cycle,
 
-            pc_rollup.confirmation_count AS confirmation_count,
+            advice.payment_status AS advice_payment_status,
+            advice.invoice_status,
+            advice.final_amount,
+            advice.payment_period,
+
+            pc_rollup.confirmation_count,
             pc.id AS confirmation_id,
             pc.proof_reference,
             pc.confirmation_note,
             pc.confirmed_by,
-            pc.confirmed_at,
-
-            CASE
-                WHEN s.id IS NOT NULL
-                 AND EXISTS (
-                    SELECT 1
-                    FROM affiliate_settlement_import_rows bill
-                    WHERE bill.payment_advice_id COLLATE utf8mb4_unicode_ci
-                       = s.payment_advice_id COLLATE utf8mb4_unicode_ci
-                      AND bill.report_type = 'payment_bill'
-                      AND bill.reconciliation_status = 'matched'
-                 )
-                 AND EXISTS (
-                    SELECT 1
-                    FROM affiliate_settlement_import_rows advice
-                    WHERE advice.payment_advice_id COLLATE utf8mb4_unicode_ci
-                      = s.payment_advice_id COLLATE utf8mb4_unicode_ci
-                      AND advice.report_type = 'payment_advice'
-                      AND advice.reconciliation_status = 'matched'
-                 )
-                THEN 1
-                ELSE 0
-            END AS report_pair_matched
+            pc.confirmed_at
 
         FROM affiliate_orders o
 
@@ -3609,40 +3587,35 @@ async function getOrderPaymentReview(options = {}) {
             ON n.id = o.network_id
 
         LEFT JOIN affiliate_clicks c
-            ON c.id = o.click_id
+            ON c.click_code COLLATE utf8mb4_unicode_ci
+             = o.sub_id_1 COLLATE utf8mb4_unicode_ci
 
         LEFT JOIN affiliate_settlements s
             ON s.network_id = o.network_id
-        AND s.payment_advice_id COLLATE utf8mb4_unicode_ci
-            = o.payment_advice_id COLLATE utf8mb4_unicode_ci
+           AND s.payment_advice_id COLLATE utf8mb4_unicode_ci
+             = o.payment_advice_id COLLATE utf8mb4_unicode_ci
 
-        LEFT JOIN (
-            SELECT
-                settlement_id,
-                order_id,
-                COUNT(*) AS item_count,
-                CASE
-                    WHEN COUNT(*) = 1 THEN MAX(id)
-                    ELSE NULL
-                END AS item_id,
-                CASE
-                    WHEN COUNT(*) = 1 THEN MAX(amount)
-                    ELSE NULL
-                END AS amount,
-                CASE
-                    WHEN COUNT(*) = 1 THEN MAX(currency)
-                    ELSE NULL
-                END AS currency,
-                CASE
-                    WHEN COUNT(*) = 1 THEN MAX(reconciliation_status)
-                    ELSE NULL
-                END AS reconciliation_status
-            FROM affiliate_settlement_items
-            WHERE order_id IS NOT NULL
-            GROUP BY settlement_id, order_id
-        ) si
-            ON si.settlement_id = s.id
-           AND si.order_id = o.id
+        LEFT JOIN affiliate_settlement_import_rows bill
+            ON bill.id = (
+                SELECT b.id
+                FROM affiliate_settlement_import_rows b
+                WHERE b.report_type = 'payment_bill'
+                  AND b.payment_advice_id COLLATE utf8mb4_unicode_ci
+                    = o.payment_advice_id COLLATE utf8mb4_unicode_ci
+                ORDER BY b.id DESC
+                LIMIT 1
+            )
+
+        LEFT JOIN affiliate_settlement_import_rows advice
+            ON advice.id = (
+                SELECT a.id
+                FROM affiliate_settlement_import_rows a
+                WHERE a.report_type = 'payment_advice'
+                  AND a.payment_advice_id COLLATE utf8mb4_unicode_ci
+                    = o.payment_advice_id COLLATE utf8mb4_unicode_ci
+                ORDER BY a.id DESC
+                LIMIT 1
+            )
 
         LEFT JOIN (
             SELECT
@@ -3665,89 +3638,78 @@ async function getOrderPaymentReview(options = {}) {
         params
     );
 
+    const normalizePeriod = value =>
+        String(value || "")
+            .toLowerCase()
+            .replace(/[\s~\-]/g, "");
+
+    const isPaid = value => {
+        const status = String(value || "").trim().toLowerCase();
+        return [
+            "paid",
+            "completed",
+            "payment completed",
+            "payment_success"
+        ].includes(status);
+    };
+
     const allItems = rows.map(row => {
         const reasons = [];
 
-        const paymentStatus = String(
-            row.payment_status || ""
-        ).trim().toLowerCase();
+        // 1. Xác định User từ Click Code trong sub_id1.
+        const clickCode = String(row.sub_id_1 || "").trim();
+        const expectedUserId = String(row.sub_id_3 || "")
+            .trim()
+            .replace(/^u/i, "");
+        const expectedProductId = String(row.sub_id_4 || "")
+            .trim()
+            .replace(/^p/i, "");
 
-        if (paymentStatus !== "paid") {
-            reasons.push("PAYMENT_NOT_PAID");
-        }
+        const clickFound = Boolean(
+            clickCode &&
+            row.click_id &&
+            String(row.click_code || "").trim() === clickCode
+        );
 
-        if (
-            String(row.validity || "").trim().toLowerCase() !== "valid"
-        ) {
-            reasons.push("ORDER_NOT_VALID");
-        }
+        const userMatched = Boolean(
+            clickFound &&
+            expectedUserId &&
+            String(row.user_id) === expectedUserId
+        );
 
-        if (
-            !row.click_id ||
-            !row.user_id ||
-            row.attribution_status !== "verified" ||
-            String(row.click_network_id) !== String(row.network_id)
+        const productMatched = Boolean(
+            clickFound &&
+            expectedProductId &&
+            String(row.click_product_id) === expectedProductId
+        );
+
+        const networkMatched = Boolean(
+            clickFound &&
+            String(row.click_network_id) === String(row.network_id)
+        );
+
+        if (!clickFound) {
+            reasons.push("CLICK_NOT_FOUND");
+        } else if (
+            !userMatched ||
+            !productMatched ||
+            !networkMatched
         ) {
             reasons.push("USER_ATTRIBUTION_INVALID");
         }
 
-        const subId = String(row.sub_id_1 || "").trim();
-        const clickCode = String(row.click_code || "").trim();
-        const trackingSubId = String(
-            row.tracking_sub_id || ""
-        ).trim();
+        // 2. Kiểm tra Order hợp lệ.
+        const validity = String(row.validity || "")
+            .trim()
+            .toLowerCase();
+
+        const orderStatus = String(row.order_status || "")
+            .trim()
+            .toLowerCase();
 
         if (
-            !subId ||
-            (subId !== clickCode && subId !== trackingSubId)
-        ) {
-            reasons.push("CLICK_NOT_FOUND");
-        }
-
-        if (!row.settlement_id || !row.settlement_item_count) {
-            reasons.push("ORDER_NOT_MATCHED");
-        } else if (Number(row.settlement_item_count) !== 1) {
-            reasons.push("SETTLEMENT_ITEM_DUPLICATED");
-        }
-
-        if (
-            Number(row.settlement_item_count) === 1 &&
-            row.item_status !== "matched"
-        ) {
-            reasons.push("SETTLEMENT_ITEM_NOT_MATCHED");
-        }
-
-        if (
-            row.settlement_id &&
-            Number(row.report_pair_matched) !== 1
-        ) {
-            reasons.push("PAYMENT_REPORT_PAIR_NOT_MATCHED");
-        }
-
-        if (
-            String(row.currency || "").trim().toUpperCase() !== "VND" ||
-            String(row.item_currency || "").trim().toUpperCase() !== "VND"
-        ) {
-            reasons.push("CURRENCY_INVALID");
-        }
-
-        try {
-            if (
-                !row.settlement_item_amount ||
-                decimalToMinorUnits(row.payout) !==
-                decimalToMinorUnits(row.settlement_item_amount)
-            ) {
-                reasons.push("PAYOUT_MISMATCH");
-            }
-        } catch {
-            reasons.push("PAYOUT_INVALID");
-        }
-
-        const orderStatus = String(
-            row.order_status || ""
-        ).trim().toLowerCase();
-
-        if (
+            validity !== "valid" ||
+            row.returned_time ||
             [
                 "cancelled",
                 "canceled",
@@ -3760,38 +3722,74 @@ async function getOrderPaymentReview(options = {}) {
             reasons.push("ORDER_NOT_VALID");
         }
 
-        if (row.returned_time) {
-            reasons.push("ORDER_RETURNED");
+        // 3. Đối chiếu Conversion với Payment Bill.
+        if (!row.payment_advice_id || !row.approved_commission) {
+            reasons.push("PAYMENT_BILL_MISSING");
+        } else {
+            try {
+                if (
+                    decimalToMinorUnits(row.payout) !==
+                    decimalToMinorUnits(row.approved_commission)
+                ) {
+                    reasons.push("PAYOUT_MISMATCH");
+                }
+            } catch {
+                reasons.push("PAYOUT_INVALID");
+            }
         }
 
-        if (Number(row.confirmation_count || 0) > 1) {
-            reasons.push("PAYMENT_CONFIRMATION_DUPLICATED");
+        if (
+            String(row.currency || "").trim().toUpperCase() !== "VND" ||
+            String(row.bill_currency || "").trim().toUpperCase() !== "VND"
+        ) {
+            reasons.push("CURRENCY_INVALID");
         }
 
-        if (!row.confirmation_id) {
-            reasons.push(
-                paymentStatus === "paid"
-                    ? "PAYMENT_EVIDENCE_MISSING"
-                    : "PAYMENT_NOT_PAID"
-            );
+        // 4. Đối chiếu Payment Bill và Payment Advice bằng Advice ID + kỳ.
+        const billPeriod = normalizePeriod(
+            row.payment_bill_period || row.bill_cycle
+        );
+
+        const conversionPeriod = normalizePeriod(row.payment_bill_period);
+        const advicePeriod = normalizePeriod(row.payment_period);
+
+        if (
+            !row.payment_advice_id ||
+            !row.advice_payment_status ||
+            !billPeriod ||
+            !advicePeriod ||
+            (conversionPeriod && billPeriod !== conversionPeriod) ||
+            billPeriod !== advicePeriod
+        ) {
+            reasons.push("PAYMENT_REPORT_PAIR_NOT_MATCHED");
+        }
+
+        // 5. Chỉ trạng thái thanh toán quyết định đã PAID hay chưa.
+        const paid =
+            isPaid(row.payment_status) &&
+            isPaid(row.bill_payment_status) &&
+            isPaid(row.advice_payment_status);
+
+        if (!paid) {
+            reasons.push("PAYMENT_NOT_PAID");
         }
 
         const uniqueReasons = [...new Set(reasons)];
 
-        let result = "passed";
+        const hasDataError = uniqueReasons.some(reason =>
+            reason !== "PAYMENT_NOT_PAID"
+        );
 
-        if (uniqueReasons.length) {
-            result =
-                paymentStatus !== "paid" ||
-                uniqueReasons.includes("PAYMENT_EVIDENCE_MISSING")
-                    ? "pending"
-                    : "failed";
-        }
+        const result = hasDataError
+            ? "failed"
+            : paid
+                ? "passed"
+                : "pending";
 
         return {
             orderId: row.order_id,
             networkCode: row.network_code,
-            userId: row.user_id,
+            userId: userMatched ? Number(row.user_id) : null,
             externalCheckoutId: row.external_checkout_id,
             externalSubOrderId: row.external_sub_order_id,
             productName: row.product_name,
@@ -3801,9 +3799,15 @@ async function getOrderPaymentReview(options = {}) {
             payout: row.payout,
             settlementId: row.settlement_id,
             settlementStatus: row.settlement_status,
-            settlementItemId: row.settlement_item_id,
+
+            clickCode,
+            clickMatched: clickFound && networkMatched,
+            userMatched,
+            productMatched,
+
             result,
             reasons: uniqueReasons,
+
             paymentConfirmation: row.confirmation_id
                 ? {
                     id: row.confirmation_id,
@@ -3817,17 +3821,11 @@ async function getOrderPaymentReview(options = {}) {
     });
 
     const filteredItems = allItems.filter(item => {
-        if (
-            options.result &&
-            item.result !== options.result
-        ) {
+        if (options.result && item.result !== options.result) {
             return false;
         }
 
-        if (
-            options.reason &&
-            !item.reasons.includes(options.reason)
-        ) {
+        if (options.reason && !item.reasons.includes(options.reason)) {
             return false;
         }
 
@@ -3844,19 +3842,14 @@ async function getOrderPaymentReview(options = {}) {
         totalPages: Math.ceil(total / limit),
         summary: {
             total,
-            passed: filteredItems.filter(
-                item => item.result === "passed"
-            ).length,
-            failed: filteredItems.filter(
-                item => item.result === "failed"
-            ).length,
-            pending: filteredItems.filter(
-                item => item.result === "pending"
-            ).length
+            passed: filteredItems.filter(item => item.result === "passed").length,
+            failed: filteredItems.filter(item => item.result === "failed").length,
+            pending: filteredItems.filter(item => item.result === "pending").length
         },
         items
     };
 }
+
 
 module.exports = {
     detectReportType,
