@@ -3574,7 +3574,7 @@ async function getOrderPaymentReview(options = {}) {
             si.currency AS item_currency,
             si.reconciliation_status AS item_status,
 
-            pc.confirmation_count,
+            pc_rollup.confirmation_count AS confirmation_count,
             pc.id AS confirmation_id,
             pc.proof_reference,
             pc.confirmation_note,
