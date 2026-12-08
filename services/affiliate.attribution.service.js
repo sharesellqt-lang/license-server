@@ -354,7 +354,7 @@ async function matchOrderToClick(
         // 2. VALIDATE SUB ID 1
         // -------------------------------------------------
 
-        const subId1 = normalizeSubId(order.sub_id1);
+        const subId1 = normalizeSubId(order.sub_id_1);
 
         if (!subId1) {
             throw new Error("AFFILIATE_SUB_ID1_MISSING");
