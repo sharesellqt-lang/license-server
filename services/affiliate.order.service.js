@@ -53,6 +53,7 @@ function text(value, maxLength = 500) {
 }
 
 // Giữ tiền dưới dạng chuỗi decimal để MySQL xử lý chính xác.
+
 function decimal(value) {
     if (value == null || value === "") return null;
 
@@ -65,23 +66,36 @@ function decimal(value) {
     const negative = raw.startsWith("-");
     raw = raw.replace(/-/g, "");
 
-    const hasDot = raw.includes(".");
-    const hasComma = raw.includes(",");
+    const lastDot = raw.lastIndexOf(".");
+    const lastComma = raw.lastIndexOf(",");
 
-    if (hasDot && hasComma) {
-        // Lazada thường dùng dấu phẩy phân tách hàng nghìn.
-        raw = raw.replace(/,/g, "");
-    } else if (hasComma) {
+    if (lastDot !== -1 && lastComma !== -1) {
+        // Dấu xuất hiện cuối cùng là dấu thập phân.
+        if (lastDot > lastComma) {
+            raw = raw.replace(/,/g, "");
+        } else {
+            raw = raw.replace(/\./g, "").replace(",", ".");
+        }
+    } else if (lastComma !== -1) {
         const parts = raw.split(",");
 
         if (
             parts.length === 2 &&
-            parts[1].length > 0 &&
+            parts[1].length >= 1 &&
             parts[1].length <= 2
         ) {
             raw = parts[0] + "." + parts[1];
         } else {
             raw = raw.replace(/,/g, "");
+        }
+    } else if (lastDot !== -1) {
+        const parts = raw.split(".");
+
+        if (
+            parts.length > 2 ||
+            (parts.length === 2 && parts[1].length > 2)
+        ) {
+            raw = raw.replace(/\./g, "");
         }
     }
 
@@ -90,6 +104,32 @@ function decimal(value) {
     const normalized = raw.replace(/^0+(?=\d)/, "");
 
     return (negative ? "-" : "") + normalized;
+}
+
+function adjustmentDecimal(value) {
+    if (value == null || value === "") {
+        return null;
+    }
+
+    const raw = String(value).trim();
+
+    if (!raw) {
+        return null;
+    }
+
+    // Loại bỏ tên tiền tệ và ký hiệu tiền tệ phổ biến.
+    const cleaned = raw
+        .replace(/\b(VND|USD|EUR|CNY|JPY)\b/gi, "")
+        .replace(/[₫$€£¥]/g, "")
+        .trim();
+
+    // Nếu còn chữ hoặc ký tự không thuộc định dạng số,
+    // đây là nội dung mô tả chứ không phải số tiền.
+    if (!/^-?[\d.,\s]+$/.test(cleaned)) {
+        return null;
+    }
+
+    return decimal(cleaned);
 }
 
 // Giữ thời gian địa phương trong file, không tự chuyển sang UTC.
@@ -116,7 +156,7 @@ function dateValue(value) {
     if (!raw || raw === "-" || raw === "—") return null;
 
     // YYYY-MM-DD hoặc YYYY-MM-DD HH:mm:ss
-   const localMatch = raw.match(
+    const localMatch = raw.match(
         /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/
     );
     if (localMatch) {
@@ -183,7 +223,7 @@ function getConversionTimePrecision(value) {
 
     // Chỉ có ngày.
     if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
-        return "date_only";
+        return "date";
     }
 
     return "unknown";
@@ -202,17 +242,21 @@ function normalizeOrder(row) {
 
     const conversionTime = dateValue(conversionTimeRaw);
 
-    const parserPrecision = String(
-    row.__conversionTimePrecision || ""
-).trim().toLowerCase();
+    const parserPrecisionRaw = String(
+        row.__conversionTimePrecision || ""
+    ).trim().toLowerCase();
 
-const conversionTimePrecision = [
-    "date_only",
-    "datetime",
-    "unknown"
-].includes(parserPrecision)
-    ? parserPrecision
-    : getConversionTimePrecision(conversionTimeRaw);
+    const parserPrecision = parserPrecisionRaw === "date_only"
+        ? "date"
+        : parserPrecisionRaw;
+
+    const conversionTimePrecision = [
+        "date",
+        "datetime",
+        "unknown"
+    ].includes(parserPrecision)
+        ? parserPrecision
+        : getConversionTimePrecision(conversionTimeRaw);
 
     if (!subOrderId && !skuOrderId && !checkoutId) {
         throw new Error("AFFILIATE_ORDER_IDENTIFIER_REQUIRED");
@@ -249,7 +293,7 @@ const conversionTimePrecision = [
         returnedTime: dateValue(pick(data, "Returned Time")),
 
         orderAmount: decimal(pick(data, "Order Amount")),
-        adjustment: decimal(pick(data, "Adjustment")),
+        adjustment: adjustmentDecimal(pick(data, "Adjustment")),
         currency: text(pick(data, "Currency"), 10) || "VND",
         commissionRate: decimal(pick(data, "Commission Rate")),
         payout: decimal(pick(data, "Payout")),
@@ -418,6 +462,7 @@ function buildOrderValues(order) {
     ];
 }
 
+
 async function updateExistingOrder(conn, order, existingId) {
     const values = buildOrderValues(order);
 
@@ -453,34 +498,91 @@ async function updateExistingOrder(conn, order, existingId) {
 
             validity = COALESCE(?, validity),
 
-            payment_status = COALESCE(?, payment_status),
+            payment_status = CASE
+                WHEN LOWER(TRIM(COALESCE(payment_status, ''))) = 'paid'
+                     AND LOWER(TRIM(COALESCE(?, ''))) <> 'paid'
+                THEN payment_status
+                ELSE COALESCE(?, payment_status)
+            END,
+
             payment_advice_id = COALESCE(?, payment_advice_id),
             payment_bill_period = COALESCE(?, payment_bill_period),
 
-            attribution = COALESCE(?, attribution),
-            aff_sub_id = COALESCE(?, aff_sub_id),
+            attribution = CASE
+                WHEN attribution_status = 'verified'
+                THEN attribution
+                ELSE COALESCE(?, attribution)
+            END,
 
-            sub_id_1 = COALESCE(?, sub_id_1),
-            sub_id_2 = COALESCE(?, sub_id_2),
-            sub_id_3 = COALESCE(?, sub_id_3),
-            sub_id_4 = COALESCE(?, sub_id_4),
-            sub_id_5 = COALESCE(?, sub_id_5),
-            sub_id_6 = COALESCE(?, sub_id_6),
+            aff_sub_id = CASE
+                WHEN attribution_status = 'verified'
+                THEN aff_sub_id
+                ELSE COALESCE(?, aff_sub_id)
+            END,
+
+            sub_id_1 = CASE
+                WHEN attribution_status = 'verified'
+                THEN sub_id_1
+                ELSE COALESCE(?, sub_id_1)
+            END,
+
+            sub_id_2 = CASE
+                WHEN attribution_status = 'verified'
+                THEN sub_id_2
+                ELSE COALESCE(?, sub_id_2)
+            END,
+
+            sub_id_3 = CASE
+                WHEN attribution_status = 'verified'
+                THEN sub_id_3
+                ELSE COALESCE(?, sub_id_3)
+            END,
+
+            sub_id_4 = CASE
+                WHEN attribution_status = 'verified'
+                THEN sub_id_4
+                ELSE COALESCE(?, sub_id_4)
+            END,
+
+            sub_id_5 = CASE
+                WHEN attribution_status = 'verified'
+                THEN sub_id_5
+                ELSE COALESCE(?, sub_id_5)
+            END,
+
+            sub_id_6 = CASE
+                WHEN attribution_status = 'verified'
+                THEN sub_id_6
+                ELSE COALESCE(?, sub_id_6)
+            END,
 
             raw_data = ?,
             imported_at = NOW(),
             updated_at = NOW()
+
          WHERE id = ?`,
         [
             values[0],
             values[1],
             values[2],
             values[2],
-            ...values.slice(3),
+
+            ...values.slice(3, 19),
+
+            values[19],
+            values[19],
+
+            values[20],
+            values[21],
+
+            ...values.slice(22, 30),
+
+            values[30],
             existingId
         ]
     );
 }
+
 
 async function insertNewOrder(conn, networkId, order) {
     const values = buildOrderValues(order);

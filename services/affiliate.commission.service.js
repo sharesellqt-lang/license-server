@@ -5,56 +5,133 @@ const crypto = require("crypto");
 const db = require("../db");
 const rewardService = require("./rewards.ledger.service");
 
+// 1 VND = 1 Credit.
+// Nội bộ tính toán theo đơn vị 1/100 Credit.
 const CREDIT_RATE = 1n;
+const DECIMAL_SCALE = 100n;
+const MAX_CREDITS_MINOR = 99999999999999999999n;
 
 // =====================================================
-// VALIDATION
+// ID / DECIMAL HELPERS
 // =====================================================
 
 function positiveId(value, error = "INVALID_AFFILIATE_ORDER_ID") {
-    const id = String(value ?? "").trim();
+    if (
+        value == null ||
+        typeof value === "boolean" ||
+        !/^[1-9]\d*$/.test(String(value).trim())
+    ) {
+        throw new Error(error);
+    }
 
-    if (!/^[1-9]\d*$/.test(id)) {
+    const id = Number(value);
+
+    if (!Number.isSafeInteger(id) || id <= 0) {
         throw new Error(error);
     }
 
     return id;
 }
 
+function parseDecimal(value, options = {}) {
+    const {
+        allowNegative = false,
+        allowZero = true,
+        error = "INVALID_AMOUNT"
+    } = options;
+
+    if (value == null || typeof value === "boolean") {
+        throw new Error(error);
+    }
+
+    const normalized = String(value)
+        .trim()
+        .replace(/,/g, "");
+
+    const pattern = allowNegative
+        ? /^-?\d+(?:\.\d{1,2})?$/
+        : /^\d+(?:\.\d{1,2})?$/;
+
+    if (!pattern.test(normalized)) {
+        throw new Error(error);
+    }
+
+    const negative = normalized.startsWith("-");
+    const unsigned = negative
+        ? normalized.slice(1)
+        : normalized;
+
+    const [integerPart, decimalPart = ""] = unsigned.split(".");
+
+    let amount;
+
+    try {
+        amount =
+            BigInt(integerPart) * DECIMAL_SCALE +
+            BigInt((decimalPart + "00").slice(0, 2));
+    } catch {
+        throw new Error(error);
+    }
+
+    if (negative) {
+        amount = -amount;
+    }
+
+    if (!allowZero && amount === 0n) {
+        throw new Error(error);
+    }
+
+    if (
+        amount > MAX_CREDITS_MINOR ||
+        amount < -MAX_CREDITS_MINOR
+    ) {
+        throw new Error(error);
+    }
+
+    return amount;
+}
+
+function formatDecimal(value) {
+    const amount = BigInt(value);
+    const negative = amount < 0n;
+    const absolute = negative ? -amount : amount;
+
+    if (absolute > MAX_CREDITS_MINOR) {
+        throw new Error("INVALID_AMOUNT");
+    }
+
+    const whole = absolute / DECIMAL_SCALE;
+    const fraction = (absolute % DECIMAL_SCALE)
+        .toString()
+        .padStart(2, "0");
+
+    return `${negative ? "-" : ""}${whole}.${fraction}`;
+}
+
 function parsePayout(value) {
-    if (value == null || value === "") return 0n;
-
-    const normalized = String(value).trim().replace(/,/g, "");
-
-    if (!/^\d+(?:\.\d+)?$/.test(normalized)) {
-        throw new Error("INVALID_AFFILIATE_PAYOUT");
+    if (value == null || String(value).trim() === "") {
+        return 0n;
     }
 
-    const [integerPart, decimalPart = ""] = normalized.split(".");
+    const payout = parseDecimal(value, {
+        allowNegative: false,
+        allowZero: true,
+        error: "INVALID_AFFILIATE_PAYOUT"
+    });
 
-    if (/[1-9]/.test(decimalPart)) {
-        throw new Error("INVALID_AFFILIATE_PAYOUT_PRECISION");
-    }
-
-    return BigInt(integerPart) * CREDIT_RATE;
+    return payout * CREDIT_RATE;
 }
 
 function parseCommissionTotal(value) {
-    if (value == null || value === "") return 0n;
-
-    const normalized = String(value).trim();
-
-    if (!/^-?\d+(?:\.\d+)?$/.test(normalized)) {
-        throw new Error("INVALID_AFFILIATE_COMMISSION_TOTAL");
+    if (value == null || String(value).trim() === "") {
+        return 0n;
     }
 
-    const [integerPart, decimalPart = ""] = normalized.split(".");
-
-    if (/[1-9]/.test(decimalPart)) {
-        throw new Error("INVALID_AFFILIATE_COMMISSION_TOTAL");
-    }
-
-    return BigInt(integerPart);
+    return parseDecimal(value, {
+        allowNegative: true,
+        allowZero: true,
+        error: "INVALID_AFFILIATE_COMMISSION_TOTAL"
+    });
 }
 
 // =====================================================
@@ -81,7 +158,14 @@ function normalizeStatus(value) {
 // =====================================================
 
 function isTerminallyRejectedOrder(order) {
-    const rejectedStatuses = ["cancelled", "canceled", "returned", "refunded", "rejected", "invalid"]
+    const rejectedStatuses = [
+        "cancelled",
+        "canceled",
+        "returned",
+        "refunded",
+        "rejected",
+        "invalid"
+    ];
 
     return (
         rejectedStatuses.includes(normalizeStatus(order.order_status)) ||
@@ -144,7 +228,7 @@ async function getCommissionTotal(conn, orderId) {
 
                     ELSE 0
                 END
-            ), 0) AS total
+            ), 0.00) AS total
          FROM affiliate_commissions
          WHERE order_id = ?`,
         [orderId]
@@ -176,11 +260,13 @@ async function hasOutstandingRecovery(conn, orderId) {
 // =====================================================
 
 async function createCommissionEvent(conn, data) {
+    const amountText = formatDecimal(data.amount);
+
     const eventHash = makeHash({
         networkId: String(data.networkId),
         orderId: String(data.orderId),
         eventType: data.eventType,
-        amount: data.amount.toString(),
+        amount: amountText,
         sourceVersion: data.sourceVersion
     });
 
@@ -217,7 +303,7 @@ async function createCommissionEvent(conn, data) {
             data.networkId,
             data.orderId,
             data.eventType,
-            data.amount.toString(),
+            amountText,
             data.currency || "VND",
             eventHash
         ]
@@ -235,14 +321,10 @@ async function createCommissionEvent(conn, data) {
 // =====================================================
 
 async function createAndCollectRecovery(conn, data) {
-    const userId = Number(data.userId);
+    const userId = positiveId(data.userId, "INVALID_USER_ID");
     const amount = BigInt(data.amount);
 
-    if (!Number.isSafeInteger(userId) || userId <= 0) {
-        throw new Error("INVALID_USER_ID");
-    }
-
-    if (amount <= 0n) {
+    if (amount <= 0n || amount > MAX_CREDITS_MINOR) {
         throw new Error("INVALID_RECOVERY_AMOUNT");
     }
 
@@ -268,9 +350,9 @@ async function createAndCollectRecovery(conn, data) {
 
     const wallet = walletRows[0];
 
-        if (wallet.status !== "active") {
-            throw new Error("WALLET_LOCKED");
-        }
+    if (wallet.status !== "active") {
+        throw new Error("WALLET_LOCKED");
+    }
 
     // Tìm recovery theo commission.
     const [recoveryRows] = await conn.execute(
@@ -294,10 +376,17 @@ async function createAndCollectRecovery(conn, data) {
             throw new Error("AFFILIATE_RECOVERY_CONFLICT");
         }
 
-        const recovered = BigInt(recovery.recovered_amount);
+        const recovered = parseDecimal(
+            recovery.recovered_amount,
+            {
+                error: "INVALID_RECOVERY_AMOUNT"
+            }
+        );
 
         if (amount < recovered) {
-            throw new Error("AFFILIATE_RECOVERY_AMOUNT_BELOW_RECOVERED");
+            throw new Error(
+                "AFFILIATE_RECOVERY_AMOUNT_BELOW_RECOVERED"
+            );
         }
 
         const status = amount === recovered
@@ -312,13 +401,13 @@ async function createAndCollectRecovery(conn, data) {
                  status = ?
              WHERE id = ?`,
             [
-                amount.toString(),
+                formatDecimal(amount),
                 status,
                 recovery.id
             ]
         );
 
-        recovery.amount = amount.toString();
+        recovery.amount = formatDecimal(amount);
         recovery.status = status;
     } else {
         const [insertResult] = await conn.execute(
@@ -329,12 +418,12 @@ async function createAndCollectRecovery(conn, data) {
                 amount,
                 recovered_amount,
                 status
-            ) VALUES (?, ?, ?, ?, 0, 'pending')`,
+            ) VALUES (?, ?, ?, ?, '0.00', 'pending')`,
             [
                 userId,
                 data.orderId,
                 data.commissionId,
-                amount.toString()
+                formatDecimal(amount)
             ]
         );
 
@@ -343,26 +432,36 @@ async function createAndCollectRecovery(conn, data) {
             user_id: userId,
             order_id: data.orderId,
             commission_id: data.commissionId,
-            amount: amount.toString(),
-            recovered_amount: "0",
+            amount: formatDecimal(amount),
+            recovered_amount: "0.00",
             status: "pending"
         };
     }
 
-    const recoveredBefore = BigInt(recovery.recovered_amount);
+    const recoveredBefore = parseDecimal(
+        recovery.recovered_amount,
+        {
+            error: "INVALID_RECOVERY_AMOUNT"
+        }
+    );
+
     const remaining = amount - recoveredBefore;
 
- if (remaining <= 0n) {
-    return {
-        recoveryId: String(recovery.id),
-        amount: amount.toString(),
-        recoveredAmount: recoveredBefore.toString(),
-        remainingAmount: remaining.toString(),
-        status: "recovered",
-        rewardTransactionId: null
-    };
-}
-    const balance = BigInt(wallet.balance);
+    if (remaining <= 0n) {
+        return {
+            recoveryId: String(recovery.id),
+            amount: formatDecimal(amount),
+            recoveredAmount: formatDecimal(recoveredBefore),
+            remainingAmount: "0.00",
+            status: "recovered",
+            rewardTransactionId: null
+        };
+    }
+
+    const balance = parseDecimal(wallet.balance, {
+        error: "INVALID_WALLET_BALANCE"
+    });
+
     const collectAmount = balance < remaining
         ? balance
         : remaining;
@@ -370,9 +469,9 @@ async function createAndCollectRecovery(conn, data) {
     if (collectAmount <= 0n) {
         return {
             recoveryId: String(recovery.id),
-            amount: amount.toString(),
-            recoveredAmount: recoveredBefore.toString(),
-            remainingAmount: remaining.toString(),
+            amount: formatDecimal(amount),
+            recoveredAmount: formatDecimal(recoveredBefore),
+            remainingAmount: formatDecimal(remaining),
             status: recovery.status,
             rewardTransactionId: null
         };
@@ -381,13 +480,13 @@ async function createAndCollectRecovery(conn, data) {
     const recoveredAfter = recoveredBefore + collectAmount;
 
     const idempotencyKey =
-        `affiliate:recovery:${recovery.id}:${recoveredAfter}`;
+        `affiliate:recovery:${recovery.id}:${formatDecimal(recoveredAfter)}`;
 
     const rewardResult = await rewardService.reverseCreditWithConnection(
         conn,
         {
             userId,
-            amount: collectAmount.toString(),
+            amount: formatDecimal(collectAmount),
             idempotencyKey,
             referenceType: "affiliate_credit_recovery",
             referenceId: String(recovery.id),
@@ -410,7 +509,7 @@ async function createAndCollectRecovery(conn, data) {
              status = ?
          WHERE id = ?`,
         [
-            recoveredAfter.toString(),
+            formatDecimal(recoveredAfter),
             status,
             recovery.id
         ]
@@ -418,9 +517,9 @@ async function createAndCollectRecovery(conn, data) {
 
     return {
         recoveryId: String(recovery.id),
-        amount: amount.toString(),
-        recoveredAmount: recoveredAfter.toString(),
-        remainingAmount: (amount - recoveredAfter).toString(),
+        amount: formatDecimal(amount),
+        recoveredAmount: formatDecimal(recoveredAfter),
+        remainingAmount: formatDecimal(amount - recoveredAfter),
         status,
         rewardTransactionId: rewardResult.transactionId
     };
@@ -445,8 +544,8 @@ async function processOrderCommission(orderId) {
         }
 
         if (
-        !order.click_id ||
-        !order.attributed_user_id ||
+            !order.click_id ||
+            !order.attributed_user_id ||
             order.attribution_status !== "verified"
         ) {
             throw new Error("AFFILIATE_ORDER_NOT_ATTRIBUTED");
@@ -483,18 +582,18 @@ async function processOrderCommission(orderId) {
                 success: true,
                 duplicate: true,
                 message: "Hoa hồng đã được xử lý",
-                totalCredits: currentTotal.toString()
+                totalCredits: formatDecimal(currentTotal)
             };
         }
 
-        // Không tự động cộng lại hoa hồng nếu vẫn còn
-        // khoản thu hồi cũ chưa được xử lý xong.
-        // Tránh cấp sai Credits khi trạng thái đơn thay đổi ngược.
+        // Không cộng lại hoa hồng nếu còn khoản thu hồi cũ.
         if (
             difference > 0n &&
             await hasOutstandingRecovery(conn, order.id)
         ) {
-            throw new Error("AFFILIATE_RECOVERY_RECONCILIATION_REQUIRED");
+            throw new Error(
+                "AFFILIATE_RECOVERY_RECONCILIATION_REQUIRED"
+            );
         }
 
         const eventType = difference > 0n
@@ -532,28 +631,31 @@ async function processOrderCommission(orderId) {
         let recoveryResult = null;
 
         if (difference > 0n) {
-            const rewardResult = await rewardService.creditWalletWithConnection(
-                conn,
-                {
-                    userId: order.attributed_user_id,
-                    amount: amount.toString(),
-                    source: "affiliate",
-                    idempotencyKey,
-                    referenceType: "affiliate_commission",
-                    referenceId: commissionId,
-                    description: "Credits hoa hồng Affiliate",
-                    metadata: {
-                        orderId: String(order.id),
-                        commissionId,
-                        eventType,
-                        currency: order.currency,
-                        payout: String(order.payout)
+            const rewardResult =
+                await rewardService.creditWalletWithConnection(
+                    conn,
+                    {
+                        userId: order.attributed_user_id,
+                        amount: formatDecimal(amount),
+                        source: "affiliate",
+                        idempotencyKey,
+                        referenceType: "affiliate_commission",
+                        referenceId: commissionId,
+                        description: "Credits hoa hồng Affiliate",
+                        metadata: {
+                            orderId: String(order.id),
+                            commissionId,
+                            eventType,
+                            currency: order.currency,
+                            payout: formatDecimal(targetAmount)
+                        }
                     }
-                }
-            );
+                );
 
             if (!rewardResult || !rewardResult.transactionId) {
-                throw new Error("AFFILIATE_REWARD_TRANSACTION_FAILED");
+                throw new Error(
+                    "AFFILIATE_REWARD_TRANSACTION_FAILED"
+                );
             }
 
             rewardTransactionId = rewardResult.transactionId;
@@ -569,10 +671,7 @@ async function processOrderCommission(orderId) {
                 recoveryResult.rewardTransactionId || null;
         }
 
-        // Sự kiện commission đã được ghi nhận.
-        // Với reversal, reward_transaction_id có thể NULL
-        // nếu chưa thu hồi được Credits nào.
-        await conn.execute(
+        const [updateResult] = await conn.execute(
             `UPDATE affiliate_commissions
              SET status = 'confirmed',
                  reward_transaction_id = ?,
@@ -585,6 +684,10 @@ async function processOrderCommission(orderId) {
             ]
         );
 
+        if (updateResult.affectedRows !== 1) {
+            throw new Error("AFFILIATE_COMMISSION_CONFIRM_FAILED");
+        }
+
         await conn.commit();
 
         return {
@@ -593,18 +696,26 @@ async function processOrderCommission(orderId) {
             commissionId,
             rewardTransactionId,
             eventType,
-            amount: amount.toString(),
-            totalCredits: targetAmount.toString(),
+            amount: formatDecimal(amount),
+            totalCredits: formatDecimal(targetAmount),
             recovery: recoveryResult
         };
     } catch (error) {
-        await conn.rollback();
+        try {
+            await conn.rollback();
+        } catch (rollbackError) {
+            error.rollbackError = rollbackError;
+        }
+
         throw error;
     } finally {
         conn.release();
     }
 }
 
+// =====================================================
+// SETTLEMENT VALIDATION
+// =====================================================
 
 function settlementError(code, message) {
     const error = new Error(code);
@@ -635,34 +746,36 @@ async function assertOrderSettlementConfirmed(conn, order) {
         );
     }
 
-    if (String(order.currency || "").trim().toUpperCase() !== "VND") {
+    if (
+        String(order.currency || "").trim().toUpperCase() !== "VND"
+    ) {
         throw settlementError(
             "AFFILIATE_ORDER_SETTLEMENT_CURRENCY_INVALID",
             "Chỉ hỗ trợ xác nhận Settlement bằng VND."
         );
     }
 
- let orderPayout;
+    let orderPayout;
 
-if (
-    order.payout === null ||
-    order.payout === undefined ||
-    String(order.payout).trim() === ""
-) {
-    throw settlementError(
-        "AFFILIATE_ORDER_SETTLEMENT_PAYOUT_INVALID",
-        "Order chưa có Payout để xác minh thanh toán."
-    );
-}
+    if (
+        order.payout === null ||
+        order.payout === undefined ||
+        String(order.payout).trim() === ""
+    ) {
+        throw settlementError(
+            "AFFILIATE_ORDER_SETTLEMENT_PAYOUT_INVALID",
+            "Order chưa có Payout để xác minh thanh toán."
+        );
+    }
 
-try {
-    orderPayout = parsePayout(order.payout);
-} catch {
-    throw settlementError(
-        "AFFILIATE_ORDER_SETTLEMENT_PAYOUT_INVALID",
-        "Payout của Order không phải số nguyên VND hợp lệ."
-    );
-}
+    try {
+        orderPayout = parsePayout(order.payout);
+    } catch {
+        throw settlementError(
+            "AFFILIATE_ORDER_SETTLEMENT_PAYOUT_INVALID",
+            "Payout của Order không hợp lệ."
+        );
+    }
 
     const [settlements] = await conn.execute(
         `SELECT
@@ -670,6 +783,7 @@ try {
             network_id,
             payment_advice_id,
             currency,
+            source_payment_status,
             status,
             confirmed_by,
             confirmed_at,
@@ -700,16 +814,25 @@ try {
 
     if (
         String(settlement.currency || "").trim().toUpperCase() !== "VND" ||
+        normalizeStatus(settlement.source_payment_status) !== "paid" ||
         !settlement.confirmed_by ||
         !settlement.confirmed_at
     ) {
         throw settlementError(
             "AFFILIATE_ORDER_SETTLEMENT_CONFIRMATION_INVALID",
-            "Thông tin xác nhận Settlement không hợp lệ."
+            "Thông tin xác nhận Settlement hoặc trạng thái thanh toán không hợp lệ."
         );
     }
 
     const rawData = parseSettlementRawData(settlement.raw_data);
+
+    if (rawData.reportPairMatched !== true) {
+        throw settlementError(
+            "AFFILIATE_ORDER_SETTLEMENT_REPORT_MISMATCH",
+            "Payment Bill và Payment Advice chưa được đối soát khớp."
+        );
+    }
+
     const confirmation = rawData.actualPaymentConfirmation || {};
 
     if (
@@ -726,7 +849,8 @@ try {
     }
 
     if (
-        String(confirmation.confirmedBy) !== String(settlement.confirmed_by)
+        String(confirmation.confirmedBy) !==
+        String(settlement.confirmed_by)
     ) {
         throw settlementError(
             "AFFILIATE_ORDER_SETTLEMENT_CONFIRMATION_INVALID",
@@ -774,7 +898,9 @@ try {
         );
     }
 
-    if (String(item.currency || "").trim().toUpperCase() !== "VND") {
+    if (
+        String(item.currency || "").trim().toUpperCase() !== "VND"
+    ) {
         throw settlementError(
             "AFFILIATE_ORDER_SETTLEMENT_ITEM_CURRENCY_INVALID",
             "Settlement Item không sử dụng VND."
@@ -788,7 +914,7 @@ try {
     } catch {
         throw settlementError(
             "AFFILIATE_ORDER_SETTLEMENT_ITEM_AMOUNT_INVALID",
-            "Số tiền Settlement Item không phải số nguyên VND."
+            "Số tiền Settlement Item không hợp lệ."
         );
     }
 
@@ -802,9 +928,13 @@ try {
     return {
         settlementId: settlement.id,
         settlementItemId: item.id,
-        verifiedAmount: itemAmount
+        verifiedAmount: formatDecimal(itemAmount)
     };
 }
+
+// =====================================================
+// EXPORTS
+// =====================================================
 
 module.exports = {
     processOrderCommission

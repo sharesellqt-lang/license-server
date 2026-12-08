@@ -2,41 +2,125 @@
 "use strict";
 
 const { writeAudit } = require("./contributor.audit.service");
-
 const db = require("../db");
 
-const MAX_CREDITS = BigInt("18446744073709551615");
+// DECIMAL(20,2) UNSIGNED: 18 chữ số nguyên + 2 chữ số thập phân.
+const MAX_CREDITS_MINOR = 99999999999999999999n;
+const DECIMAL_SCALE = 100n;
 
+function parsePositiveId(value, errorCode) {
+    if (
+        value == null ||
+        typeof value === "boolean" ||
+        !/^[1-9]\d*$/.test(String(value).trim())
+    ) {
+        throw new Error(errorCode);
+    }
+
+    const id = Number(value);
+
+    if (!Number.isSafeInteger(id) || id <= 0) {
+        throw new Error(errorCode);
+    }
+
+    return id;
+}
+
+/**
+ * Chuyển Credits thành đơn vị nội bộ 1/100 Credit.
+ * Không dùng Number để tính toán tiền.
+ */
 function parseCredits(value) {
+    if (value == null || typeof value === "boolean") {
+        throw new Error("INVALID_AMOUNT");
+    }
+
+    const text = String(value).trim();
+
+    if (!/^\d+(?:\.\d{1,2})?$/.test(text)) {
+        throw new Error("INVALID_AMOUNT");
+    }
+
+    const [integerPart, decimalPart = ""] = text.split(".");
+
     let amount;
 
     try {
-        amount = BigInt(value);
+        amount =
+            BigInt(integerPart) * DECIMAL_SCALE +
+            BigInt((decimalPart + "00").slice(0, 2));
     } catch {
         throw new Error("INVALID_AMOUNT");
     }
 
-    if (amount <= 0n || amount > MAX_CREDITS) {
+    if (amount <= 0n || amount > MAX_CREDITS_MINOR) {
         throw new Error("INVALID_AMOUNT");
     }
 
     return amount;
 }
 
-function outputNumber(value) {
-    const n = BigInt(value);
+/**
+ * Đọc DECIMAL từ database, cho phép 0.00.
+ */
+function parseStoredCredits(value) {
+    if (value == null || typeof value === "boolean") {
+        throw new Error("INVALID_STORED_AMOUNT");
+    }
 
-    return n <= BigInt(Number.MAX_SAFE_INTEGER)
-        ? Number(n)
-        : n.toString();
+    const text = String(value).trim();
+
+    if (!/^\d+(?:\.\d{1,2})?$/.test(text)) {
+        throw new Error("INVALID_STORED_AMOUNT");
+    }
+
+    const [integerPart, decimalPart = ""] = text.split(".");
+
+    let amount;
+
+    try {
+        amount =
+            BigInt(integerPart) * DECIMAL_SCALE +
+            BigInt((decimalPart + "00").slice(0, 2));
+    } catch {
+        throw new Error("INVALID_STORED_AMOUNT");
+    }
+
+    if (amount < 0n || amount > MAX_CREDITS_MINOR) {
+        throw new Error("INVALID_STORED_AMOUNT");
+    }
+
+    return amount;
+}
+
+/**
+ * Chuyển đơn vị nội bộ thành chuỗi DECIMAL đúng 2 chữ số.
+ */
+function formatCredits(value) {
+    const amount = BigInt(value);
+
+    if (amount < 0n || amount > MAX_CREDITS_MINOR) {
+        throw new Error("INVALID_AMOUNT");
+    }
+
+    const whole = amount / DECIMAL_SCALE;
+    const fraction = (amount % DECIMAL_SCALE)
+        .toString()
+        .padStart(2, "0");
+
+    return `${whole}.${fraction}`;
+}
+
+function outputCredits(value) {
+    return formatCredits(parseStoredCredits(value));
 }
 
 function validateInput(data) {
-    const userId = Number(data.userId);
-
-    if (!Number.isSafeInteger(userId) || userId <= 0) {
-        throw new Error("INVALID_USER_ID");
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+        throw new Error("INVALID_INPUT");
     }
+
+    const userId = parsePositiveId(data.userId, "INVALID_USER_ID");
 
     if (!["credit", "debit"].includes(data.type)) {
         throw new Error("INVALID_TRANSACTION_TYPE");
@@ -45,7 +129,7 @@ function validateInput(data) {
     if (
         typeof data.source !== "string" ||
         !data.source.trim() ||
-        data.source.length > 40
+        data.source.trim().length > 40
     ) {
         throw new Error("INVALID_SOURCE");
     }
@@ -53,7 +137,7 @@ function validateInput(data) {
     if (
         typeof data.idempotencyKey !== "string" ||
         !data.idempotencyKey.trim() ||
-        data.idempotencyKey.length > 120
+        data.idempotencyKey.trim().length > 120
     ) {
         throw new Error("INVALID_IDEMPOTENCY_KEY");
     }
@@ -79,40 +163,59 @@ function validateInput(data) {
         throw new Error("INVALID_REFERENCE_ID");
     }
 
-    if (
-        data.createdByAdminId != null &&
-        (!Number.isSafeInteger(Number(data.createdByAdminId)) ||
-         Number(data.createdByAdminId) <= 0)
-    ) {
-        throw new Error("INVALID_ADMIN_ID");
-    }
+    const actorUserId = data.actorUserId == null
+        ? null
+        : parsePositiveId(data.actorUserId, "INVALID_ACTOR_ID");
 
-    if (
-        data.actorUserId != null &&
-        (!Number.isSafeInteger(Number(data.actorUserId)) ||
-         Number(data.actorUserId) <= 0)
-    ) {
-        throw new Error("INVALID_ACTOR_ID");
-    }
+    const createdByAdminId = data.createdByAdminId == null
+        ? null
+        : parsePositiveId(
+            data.createdByAdminId,
+            "INVALID_ADMIN_ID"
+        );
 
     return {
         ...data,
         userId,
-        actorUserId: data.actorUserId == null
-            ? null
-            : Number(data.actorUserId),
+        actorUserId,
+        createdByAdminId,
         amount: parseCredits(data.amount),
-        source: data.source.trim()
+        source: data.source.trim(),
+        idempotencyKey: data.idempotencyKey.trim(),
+        referenceType: data.referenceType == null
+            ? null
+            : String(data.referenceType),
+        referenceId: data.referenceId == null
+            ? null
+            : String(data.referenceId)
     };
 }
 
+function assertIdempotencyMatch(existing, data) {
+    if (String(existing.user_id) !== String(data.userId)) {
+        throw new Error("IDEMPOTENCY_KEY_CONFLICT");
+    }
+
+    if (
+        existing.type !== data.type ||
+        existing.source !== data.source ||
+        parseStoredCredits(existing.amount) !== data.amount ||
+        (existing.reference_type || null) !== data.referenceType ||
+        (existing.reference_id == null
+            ? null
+            : String(existing.reference_id)) !== data.referenceId
+    ) {
+        throw new Error("IDEMPOTENCY_KEY_REUSED");
+    }
+}
 
 /**
- * Ưu tiên dùng Credits vừa được cộng để thu hồi
- * các khoản Affiliate còn thiếu.
+ * Thu hồi các khoản Affiliate còn thiếu bằng Credits vừa được cộng.
  *
- * Yêu cầu: wallet đã được khóa FOR UPDATE trước khi gọi.
- * Không tự quản lý transaction.
+ * Yêu cầu:
+ * - Caller đã khóa wallet FOR UPDATE.
+ * - Caller đang quản lý transaction.
+ * - Không tự commit hoặc rollback.
  */
 async function processPendingRecoveriesWithConnection(
     conn,
@@ -120,7 +223,7 @@ async function processPendingRecoveriesWithConnection(
     wallet
 ) {
     let availableCredit = data.amount;
-    let currentBalance = BigInt(wallet.balance);
+    let currentBalance = parseStoredCredits(wallet.balance);
     const recoveries = [];
 
     if (availableCredit <= 0n) {
@@ -132,7 +235,6 @@ async function processPendingRecoveriesWithConnection(
         };
     }
 
-    // Thứ tự khóa thống nhất: wallet trước, recovery sau.
     const [rows] = await conn.execute(
         `SELECT
             id,
@@ -151,8 +253,15 @@ async function processPendingRecoveriesWithConnection(
     for (const recovery of rows) {
         if (availableCredit <= 0n) break;
 
-        const debtAmount = BigInt(recovery.amount);
-        const recoveredBefore = BigInt(recovery.recovered_amount);
+        const debtAmount = parseStoredCredits(recovery.amount);
+        const recoveredBefore = parseStoredCredits(
+            recovery.recovered_amount
+        );
+
+        if (recoveredBefore > debtAmount) {
+            throw new Error("INVALID_RECOVERY_AMOUNT");
+        }
+
         const debtRemaining = debtAmount - recoveredBefore;
 
         if (debtRemaining <= 0n) continue;
@@ -172,22 +281,19 @@ async function processPendingRecoveriesWithConnection(
         const recoveryId = String(recovery.id);
         const commissionId = String(recovery.commission_id);
 
-        // Idempotency gắn với số tiền đã thu hồi lũy kế.
         const idempotencyKey =
-            `affiliate:recovery:${recoveryId}:${recoveredAfter}`;
+            `affiliate:recovery:${recoveryId}:${formatCredits(recoveredAfter)}`;
 
-        // Trừ số dư ví.
         await conn.execute(
             `UPDATE reward_wallets
              SET balance = ?
              WHERE id = ?`,
             [
-                balanceAfter.toString(),
+                formatCredits(balanceAfter),
                 wallet.id
             ]
         );
 
-        // Ghi giao dịch reversal riêng.
         const [result] = await conn.execute(
             `INSERT INTO reward_transactions (
                 wallet_id,
@@ -210,9 +316,9 @@ async function processPendingRecoveriesWithConnection(
             [
                 wallet.id,
                 data.userId,
-                deduction.toString(),
-                balanceBefore.toString(),
-                balanceAfter.toString(),
+                formatCredits(deduction),
+                formatCredits(balanceBefore),
+                formatCredits(balanceAfter),
                 "affiliate_credit_recovery",
                 recoveryId,
                 idempotencyKey,
@@ -222,13 +328,12 @@ async function processPendingRecoveriesWithConnection(
                     commissionId,
                     originalCreditId: data.referenceId || null,
                     originalCreditSource: data.source,
-                    recoveredBefore: recoveredBefore.toString(),
-                    recoveredAfter: recoveredAfter.toString()
+                    recoveredBefore: formatCredits(recoveredBefore),
+                    recoveredAfter: formatCredits(recoveredAfter)
                 })
             ]
         );
 
-        // Cập nhật tiến độ thu hồi.
         const status = recoveredAfter >= debtAmount
             ? "recovered"
             : "partial";
@@ -239,7 +344,7 @@ async function processPendingRecoveriesWithConnection(
                  status = ?
              WHERE id = ?`,
             [
-                recoveredAfter.toString(),
+                formatCredits(recoveredAfter),
                 status,
                 recovery.id
             ]
@@ -252,16 +357,16 @@ async function processPendingRecoveriesWithConnection(
             entityType: "reward_transaction",
             entityId: result.insertId,
             oldData: {
-                balance: outputNumber(balanceBefore),
-                recoveredAmount: outputNumber(recoveredBefore),
+                balance: formatCredits(balanceBefore),
+                recoveredAmount: formatCredits(recoveredBefore),
                 recoveryStatus: recoveredBefore > 0n
                     ? "partial"
                     : "pending"
             },
             newData: {
-                balance: outputNumber(balanceAfter),
-                amount: outputNumber(deduction),
-                recoveredAmount: outputNumber(recoveredAfter),
+                balance: formatCredits(balanceAfter),
+                amount: formatCredits(deduction),
+                recoveredAmount: formatCredits(recoveredAfter),
                 recoveryStatus: status,
                 recoveryId,
                 commissionId
@@ -274,9 +379,11 @@ async function processPendingRecoveriesWithConnection(
         recoveries.push({
             recoveryId,
             commissionId,
-            amount: deduction.toString(),
-            recoveredAmount: recoveredAfter.toString(),
-            remainingAmount: (debtAmount - recoveredAfter).toString(),
+            amount: formatCredits(deduction),
+            recoveredAmount: formatCredits(recoveredAfter),
+            remainingAmount: formatCredits(
+                debtAmount - recoveredAfter
+            ),
             status,
             transactionId: result.insertId
         });
@@ -291,10 +398,9 @@ async function processPendingRecoveriesWithConnection(
 }
 
 /**
- * Thực hiện giao dịch trên connection được truyền vào.
- * Không tự beginTransaction, commit, rollback hoặc release.
+ * Giao dịch trên connection bên ngoài.
+ * Không tự quản lý transaction.
  */
-
 async function applyTransactionWithConnection(conn, input) {
     if (!conn || typeof conn.execute !== "function") {
         throw new Error("INVALID_DATABASE_CONNECTION");
@@ -302,17 +408,20 @@ async function applyTransactionWithConnection(conn, input) {
 
     const data = validateInput(input);
 
-    // Tạo ví nếu chưa tồn tại.
     await conn.execute(
         `INSERT IGNORE INTO reward_wallets (user_id)
          VALUES (?)`,
         [data.userId]
     );
 
-    // Khóa ví trước khi xử lý bất kỳ khoản thu hồi nào.
     const [walletRows] = await conn.execute(
-        `SELECT id, user_id, balance, lifetime_earned,
-                lifetime_spent, status
+        `SELECT
+            id,
+            user_id,
+            balance,
+            lifetime_earned,
+            lifetime_spent,
+            status
          FROM reward_wallets
          WHERE user_id = ?
          LIMIT 1
@@ -330,11 +439,19 @@ async function applyTransactionWithConnection(conn, input) {
         throw new Error("WALLET_LOCKED");
     }
 
-    // Kiểm tra idempotency trước khi xử lý thu hồi.
     const [existingRows] = await conn.execute(
-        `SELECT id, user_id, type, source, amount,
-                balance_before, balance_after,
-                idempotency_key, created_at
+        `SELECT
+            id,
+            user_id,
+            type,
+            source,
+            amount,
+            balance_before,
+            balance_after,
+            reference_type,
+            reference_id,
+            idempotency_key,
+            created_at
          FROM reward_transactions
          WHERE idempotency_key = ?
          LIMIT 1`,
@@ -344,38 +461,36 @@ async function applyTransactionWithConnection(conn, input) {
     if (existingRows.length) {
         const existing = existingRows[0];
 
-        if (Number(existing.user_id) !== data.userId) {
-            throw new Error("IDEMPOTENCY_KEY_CONFLICT");
-        }
-
-        if (
-            existing.type !== data.type ||
-            existing.source !== data.source ||
-            BigInt(existing.amount) !== data.amount
-        ) {
-            throw new Error("IDEMPOTENCY_KEY_REUSED");
-        }
+        assertIdempotencyMatch(existing, data);
 
         return {
             success: true,
             duplicate: true,
             transaction: existing,
             transactionId: existing.id,
-            balanceBefore: outputNumber(existing.balance_before),
-            balanceAfter: outputNumber(existing.balance_after),
-            currentBalance: outputNumber(wallet.balance),
+            amount: outputCredits(existing.amount),
+            balanceBefore: outputCredits(existing.balance_before),
+            balanceAfter: outputCredits(existing.balance_after),
+            currentBalance: outputCredits(wallet.balance),
             recovery: null
         };
     }
 
-    const balanceBefore = BigInt(wallet.balance);
+    const balanceBefore = parseStoredCredits(wallet.balance);
+    const lifetimeEarned = parseStoredCredits(wallet.lifetime_earned);
+    const lifetimeSpent = parseStoredCredits(wallet.lifetime_spent);
+
     let balanceAfter;
 
     if (data.type === "credit") {
         balanceAfter = balanceBefore + data.amount;
 
-        if (balanceAfter > MAX_CREDITS) {
+        if (balanceAfter > MAX_CREDITS_MINOR) {
             throw new Error("BALANCE_OVERFLOW");
+        }
+
+        if (lifetimeEarned + data.amount > MAX_CREDITS_MINOR) {
+            throw new Error("LIFETIME_EARNED_OVERFLOW");
         }
     } else {
         if (balanceBefore < data.amount) {
@@ -383,18 +498,21 @@ async function applyTransactionWithConnection(conn, input) {
         }
 
         balanceAfter = balanceBefore - data.amount;
+
+        if (lifetimeSpent + data.amount > MAX_CREDITS_MINOR) {
+            throw new Error("LIFETIME_SPENT_OVERFLOW");
+        }
     }
 
-    // Cập nhật ví và thống kê tích lũy.
     if (data.type === "credit") {
         await conn.execute(
             `UPDATE reward_wallets
              SET balance = ?,
-                 lifetime_earned = lifetime_earned + ?
+                 lifetime_earned = ?
              WHERE id = ?`,
             [
-                balanceAfter.toString(),
-                data.amount.toString(),
+                formatCredits(balanceAfter),
+                formatCredits(lifetimeEarned + data.amount),
                 wallet.id
             ]
         );
@@ -402,17 +520,16 @@ async function applyTransactionWithConnection(conn, input) {
         await conn.execute(
             `UPDATE reward_wallets
              SET balance = ?,
-                 lifetime_spent = lifetime_spent + ?
+                 lifetime_spent = ?
              WHERE id = ?`,
             [
-                balanceAfter.toString(),
-                data.amount.toString(),
+                formatCredits(balanceAfter),
+                formatCredits(lifetimeSpent + data.amount),
                 wallet.id
             ]
         );
     }
 
-    // Ghi giao dịch cộng/trừ Credits ban đầu.
     const [result] = await conn.execute(
         `INSERT INTO reward_transactions (
             wallet_id,
@@ -434,17 +551,17 @@ async function applyTransactionWithConnection(conn, input) {
             data.userId,
             data.type,
             data.source,
-            data.amount.toString(),
-            balanceBefore.toString(),
-            balanceAfter.toString(),
-            data.referenceType || null,
-            data.referenceId || null,
+            formatCredits(data.amount),
+            formatCredits(balanceBefore),
+            formatCredits(balanceAfter),
+            data.referenceType,
+            data.referenceId,
             data.idempotencyKey,
             data.description || null,
             data.metadata == null
                 ? null
                 : JSON.stringify(data.metadata),
-            data.createdByAdminId || null
+            data.createdByAdminId
         ]
     );
 
@@ -457,19 +574,18 @@ async function applyTransactionWithConnection(conn, input) {
         entityType: "reward_transaction",
         entityId: result.insertId,
         oldData: {
-            balance: outputNumber(balanceBefore)
+            balance: formatCredits(balanceBefore)
         },
         newData: {
-            balance: outputNumber(balanceAfter),
+            balance: formatCredits(balanceAfter),
             type: data.type,
-            amount: outputNumber(data.amount),
+            amount: formatCredits(data.amount),
             source: data.source,
-            referenceType: data.referenceType || null,
-            referenceId: data.referenceId || null
+            referenceType: data.referenceType,
+            referenceId: data.referenceId
         }
     });
 
-    // Chỉ giao dịch credit mới kích hoạt thu hồi tự động.
     let recovery = null;
     let currentBalance = balanceAfter;
 
@@ -479,7 +595,7 @@ async function applyTransactionWithConnection(conn, input) {
             data,
             {
                 ...wallet,
-                balance: balanceAfter.toString()
+                balance: formatCredits(balanceAfter)
             }
         );
 
@@ -491,20 +607,23 @@ async function applyTransactionWithConnection(conn, input) {
         duplicate: false,
         transactionId: result.insertId,
         type: data.type,
-        amount: outputNumber(data.amount),
-        balanceBefore: outputNumber(balanceBefore),
-        balanceAfter: outputNumber(currentBalance),
-        currentBalance: outputNumber(currentBalance),
+        amount: formatCredits(data.amount),
+        balanceBefore: formatCredits(balanceBefore),
+        balanceAfter: formatCredits(currentBalance),
+        currentBalance: formatCredits(currentBalance),
         recovery: recovery
             ? {
-                recoveredAmount: recovery.recoveredAmount.toString(),
-                remainingCredit: recovery.remainingCredit.toString(),
+                recoveredAmount: formatCredits(
+                    recovery.recoveredAmount
+                ),
+                remainingCredit: formatCredits(
+                    recovery.remainingCredit
+                ),
                 recoveries: recovery.recoveries
             }
             : null
     };
 }
-
 
 /**
  * API cũ: tự quản lý connection và transaction.
@@ -515,13 +634,21 @@ async function applyTransaction(input) {
     try {
         await conn.beginTransaction();
 
-        const result = await applyTransactionWithConnection(conn, input);
+        const result = await applyTransactionWithConnection(
+            conn,
+            input
+        );
 
         await conn.commit();
 
         return result;
     } catch (err) {
-        await conn.rollback();
+        try {
+            await conn.rollback();
+        } catch (rollbackError) {
+            err.rollbackError = rollbackError;
+        }
+
         throw err;
     } finally {
         conn.release();
@@ -542,10 +669,6 @@ async function debitWallet(data) {
     });
 }
 
-/**
- * API mới: cộng Credits trong transaction bên ngoài.
- * Caller chịu trách nhiệm commit/rollback.
- */
 async function creditWalletWithConnection(conn, data) {
     return applyTransactionWithConnection(conn, {
         ...data,
@@ -553,27 +676,57 @@ async function creditWalletWithConnection(conn, data) {
     });
 }
 
-
+/**
+ * Đảo một khoản Credits Affiliate.
+ * Caller quản lý transaction.
+ */
 async function reverseCreditWithConnection(conn, data) {
     if (!conn || typeof conn.execute !== "function") {
         throw new Error("INVALID_DATABASE_CONNECTION");
     }
 
-    const userId = Number(data.userId);
-
-    if (!Number.isSafeInteger(userId) || userId <= 0) {
-        throw new Error("INVALID_USER_ID");
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+        throw new Error("INVALID_INPUT");
     }
 
+    const userId = parsePositiveId(data.userId, "INVALID_USER_ID");
     const amount = parseCredits(data.amount);
 
     if (
         typeof data.idempotencyKey !== "string" ||
         !data.idempotencyKey.trim() ||
-        data.idempotencyKey.length > 120
+        data.idempotencyKey.trim().length > 120
     ) {
         throw new Error("INVALID_IDEMPOTENCY_KEY");
     }
+
+    if (
+        data.referenceType != null &&
+        String(data.referenceType).length > 50
+    ) {
+        throw new Error("INVALID_REFERENCE_TYPE");
+    }
+
+    if (
+        data.referenceId != null &&
+        String(data.referenceId).length > 100
+    ) {
+        throw new Error("INVALID_REFERENCE_ID");
+    }
+
+    const actorUserId = data.actorUserId == null
+        ? null
+        : parsePositiveId(data.actorUserId, "INVALID_ACTOR_ID");
+
+    const referenceType = data.referenceType == null
+        ? "affiliate_commission"
+        : String(data.referenceType);
+
+    const referenceId = data.referenceId == null
+        ? null
+        : String(data.referenceId);
+
+    const idempotencyKey = data.idempotencyKey.trim();
 
     await conn.execute(
         `INSERT IGNORE INTO reward_wallets (user_id)
@@ -582,8 +735,13 @@ async function reverseCreditWithConnection(conn, data) {
     );
 
     const [walletRows] = await conn.execute(
-        `SELECT id, user_id, balance, lifetime_earned,
-                lifetime_spent, status
+        `SELECT
+            id,
+            user_id,
+            balance,
+            lifetime_earned,
+            lifetime_spent,
+            status
          FROM reward_wallets
          WHERE user_id = ?
          LIMIT 1
@@ -602,22 +760,34 @@ async function reverseCreditWithConnection(conn, data) {
     }
 
     const [existingRows] = await conn.execute(
-        `SELECT id, user_id, type, source, amount,
-                balance_before, balance_after
+        `SELECT
+            id,
+            user_id,
+            type,
+            source,
+            amount,
+            balance_before,
+            balance_after,
+            reference_type,
+            reference_id
          FROM reward_transactions
          WHERE idempotency_key = ?
          LIMIT 1`,
-        [data.idempotencyKey]
+        [idempotencyKey]
     );
 
     if (existingRows.length) {
         const existing = existingRows[0];
 
         if (
-            Number(existing.user_id) !== userId ||
+            String(existing.user_id) !== String(userId) ||
             existing.type !== "reversal" ||
             existing.source !== "affiliate" ||
-            BigInt(existing.amount) !== amount
+            parseStoredCredits(existing.amount) !== amount ||
+            (existing.reference_type || null) !== referenceType ||
+            (existing.reference_id == null
+                ? null
+                : String(existing.reference_id)) !== referenceId
         ) {
             throw new Error("IDEMPOTENCY_KEY_REUSED");
         }
@@ -626,13 +796,14 @@ async function reverseCreditWithConnection(conn, data) {
             success: true,
             duplicate: true,
             transactionId: existing.id,
-            balanceBefore: outputNumber(existing.balance_before),
-            balanceAfter: outputNumber(existing.balance_after),
-            currentBalance: outputNumber(wallet.balance)
+            amount: outputCredits(existing.amount),
+            balanceBefore: outputCredits(existing.balance_before),
+            balanceAfter: outputCredits(existing.balance_after),
+            currentBalance: outputCredits(wallet.balance)
         };
     }
 
-    const balanceBefore = BigInt(wallet.balance);
+    const balanceBefore = parseStoredCredits(wallet.balance);
 
     if (balanceBefore < amount) {
         throw new Error("INSUFFICIENT_CREDITS_FOR_REVERSAL");
@@ -642,10 +813,10 @@ async function reverseCreditWithConnection(conn, data) {
 
     await conn.execute(
         `UPDATE reward_wallets
-        SET balance = ?
-        WHERE id = ?`,
+         SET balance = ?
+         WHERE id = ?`,
         [
-            balanceAfter.toString(),
+            formatCredits(balanceAfter),
             wallet.id
         ]
     );
@@ -665,16 +836,19 @@ async function reverseCreditWithConnection(conn, data) {
             description,
             metadata,
             created_by_admin_id
-        ) VALUES (?, ?, 'reversal', 'affiliate', ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        ) VALUES (
+            ?, ?, 'reversal', 'affiliate',
+            ?, ?, ?, ?, ?, ?, ?, ?, NULL
+        )`,
         [
             wallet.id,
             userId,
-            amount.toString(),
-            balanceBefore.toString(),
-            balanceAfter.toString(),
-            data.referenceType || "affiliate_commission",
-            data.referenceId || null,
-            data.idempotencyKey,
+            formatCredits(amount),
+            formatCredits(balanceBefore),
+            formatCredits(balanceAfter),
+            referenceType,
+            referenceId,
+            idempotencyKey,
             data.description || "Đảo Credits hoa hồng Affiliate",
             data.metadata == null
                 ? null
@@ -683,21 +857,21 @@ async function reverseCreditWithConnection(conn, data) {
     );
 
     await writeAudit(conn, {
-        actorUserId: data.actorUserId || null,
+        actorUserId,
         targetUserId: userId,
         action: "credits.reversed",
         entityType: "reward_transaction",
         entityId: result.insertId,
         oldData: {
-            balance: outputNumber(balanceBefore)
+            balance: formatCredits(balanceBefore)
         },
         newData: {
-            balance: outputNumber(balanceAfter),
+            balance: formatCredits(balanceAfter),
             type: "reversal",
-            amount: outputNumber(amount),
+            amount: formatCredits(amount),
             source: "affiliate",
-            referenceType: data.referenceType || "affiliate_commission",
-            referenceId: data.referenceId || null
+            referenceType,
+            referenceId
         }
     });
 
@@ -706,12 +880,12 @@ async function reverseCreditWithConnection(conn, data) {
         duplicate: false,
         transactionId: result.insertId,
         type: "reversal",
-        amount: outputNumber(amount),
-        balanceBefore: outputNumber(balanceBefore),
-        balanceAfter: outputNumber(balanceAfter)
+        amount: formatCredits(amount),
+        balanceBefore: formatCredits(balanceBefore),
+        balanceAfter: formatCredits(balanceAfter),
+        currentBalance: formatCredits(balanceAfter)
     };
 }
-
 
 module.exports = {
     creditWallet,

@@ -127,6 +127,7 @@ function pick(row, key) {
     return null;
 }
 
+
 function parseDecimal(value, field, required = false) {
     const raw = normalizeText(value);
 
@@ -139,27 +140,37 @@ function parseDecimal(value, field, required = false) {
 
     let normalized = raw.replace(/\s/g, "");
 
-    // Hỗ trợ định dạng số có dấu phân cách hàng nghìn.
-    if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(normalized)) {
+    // Hỗ trợ 23,502.96 và 23.502,96.
+    if (/^-?\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(normalized)) {
         normalized = normalized.replace(/,/g, "");
-    } else if (/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(normalized)) {
+    } else if (/^-?\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(normalized)) {
         normalized = normalized.replace(/\./g, "").replace(",", ".");
     } else if (/^-?\d+,\d{1,2}$/.test(normalized)) {
         normalized = normalized.replace(",", ".");
     }
 
-    if (!/^-?\d+(\.\d{1,2})?$/.test(normalized)) {
+    const match = normalized.match(/^(-?)(\d+)(?:\.(\d{1,2}))?$/);
+
+    if (!match) {
         throw new Error(`AFFILIATE_SETTLEMENT_${field.toUpperCase()}_INVALID`);
     }
 
-    const number = Number(normalized);
-
-    if (!Number.isFinite(number)) {
+    // DECIMAL(20,2) UNSIGNED: tối đa 18 chữ số nguyên và 2 chữ số thập phân.
+    if (match[1] === "-" && (BigInt(match[2]) !== 0n || BigInt(match[3] || "0") !== 0n)) {
         throw new Error(`AFFILIATE_SETTLEMENT_${field.toUpperCase()}_INVALID`);
     }
 
-    return number.toFixed(2);
+    const whole = BigInt(match[2]);
+    const fraction = BigInt((match[3] || "").padEnd(2, "0"));
+    const minorUnits = whole * 100n + fraction;
+
+    if (minorUnits > 99999999999999999999n) {
+        throw new Error(`AFFILIATE_SETTLEMENT_${field.toUpperCase()}_INVALID`);
+    }
+
+    return minorUnitsToDecimal(minorUnits);
 }
+
 
 function parseDate(value, field) {
     const raw = normalizeText(value);
@@ -636,8 +647,11 @@ async function importSettlementReport(parsed, options = {}) {
 }
 
 
+
 function decimalToMinorUnits(value) {
-    if (value === null || value === undefined || value === "") return null;
+    if (value === null || value === undefined || value === "") {
+        return null;
+    }
 
     const raw = String(value).trim();
     const match = raw.match(/^(-?)(\d+)(?:\.(\d{1,2}))?$/);
@@ -646,22 +660,38 @@ function decimalToMinorUnits(value) {
         throw new Error("AFFILIATE_SETTLEMENT_AMOUNT_INVALID");
     }
 
-    const sign = match[1] === "-" ? -1n : 1n;
     const whole = BigInt(match[2]);
     const fraction = BigInt((match[3] || "").padEnd(2, "0"));
+    const amount = whole * 100n + fraction;
 
-    return sign * (whole * 100n + fraction);
+    // Các cột tiền đang dùng DECIMAL(20,2) UNSIGNED.
+    if (
+        match[1] === "-" && amount !== 0n ||
+        amount > 99999999999999999999n
+    ) {
+        throw new Error("AFFILIATE_SETTLEMENT_AMOUNT_INVALID");
+    }
+
+    return amount;
 }
 
 function minorUnitsToDecimal(value) {
-    if (value === null || value === undefined) return null;
+    if (value === null || value === undefined) {
+        return null;
+    }
 
     const amount = BigInt(value);
-    const sign = amount < 0n ? "-" : "";
-    const absolute = amount < 0n ? -amount : amount;
 
-    return `${sign}${absolute / 100n}.${String(absolute % 100n).padStart(2, "0")}`;
+    if (amount < 0n || amount > 99999999999999999999n) {
+        throw new Error("AFFILIATE_SETTLEMENT_AMOUNT_INVALID");
+    }
+
+    const whole = amount / 100n;
+    const fraction = String(amount % 100n).padStart(2, "0");
+
+    return `${whole}.${fraction}`;
 }
+
 
 function uniqueField(rows, getter) {
     const values = rows
@@ -681,10 +711,20 @@ function aggregatePaymentBill(rows, errors) {
     if (!rows.length) return null;
 
     const currency = uniqueField(rows, row => row.currency);
-    const period = uniqueField(
-        rows,
-        row => row.payment_bill_period || row.bill_cycle
-    );
+    
+    const periodValues = rows
+        .map(row => normalizeText(row.payment_bill_period || row.bill_cycle))
+        .filter(Boolean);
+
+    const uniquePeriods = [
+        ...new Set(periodValues.map(normalizePeriod))
+    ];
+
+    const period = {
+        value: periodValues.length ? periodValues[0] : null,
+        consistent: uniquePeriods.length <= 1
+    };
+
     const paymentStatus = uniqueField(rows, row => row.payment_status);
 
     if (!currency.consistent) errors.push("PAYMENT_BILL_CURRENCY_CONFLICT");
@@ -724,6 +764,14 @@ function aggregatePaymentBill(rows, errors) {
 function normalizeCompareValue(value) {
     return normalizeText(value)?.trim().toUpperCase() || null;
 }
+
+
+function normalizePeriod(value) {
+    return normalizeText(value)
+        ?.toUpperCase()
+        .replace(/\s+/g, "") || null;
+}
+
 
 async function reconcileSettlementImports(options = {}) {
     const conn = await db.getConnection();
@@ -865,12 +913,12 @@ async function reconcileSettlementImports(options = {}) {
                 ) {
                     errors.push("SETTLEMENT_AMOUNT_MISMATCH");
                 }
-
+                
                 if (
                     billData.period &&
                     adviceData.period &&
-                    normalizeCompareValue(billData.period) !==
-                    normalizeCompareValue(adviceData.period)
+                    normalizePeriod(billData.period) !==
+                    normalizePeriod(adviceData.period)
                 ) {
                     errors.push("SETTLEMENT_PERIOD_MISMATCH");
                 }
@@ -1129,16 +1177,13 @@ function buildOrderSettlementState(order, settlement) {
             errors.push("ORDER_SETTLEMENT_PAYOUT_MISSING");
         } else {
             const payoutMinorUnits = decimalToMinorUnits(order.payout);
-
-            if (
-                payoutMinorUnits === null ||
-                payoutMinorUnits < 0n ||
-                payoutMinorUnits % 100n !== 0n
-            ) {
-                errors.push("ORDER_SETTLEMENT_PAYOUT_MUST_BE_INTEGER_VND");
+                    
+            if (payoutMinorUnits === null || payoutMinorUnits < 0n) {
+                errors.push("ORDER_SETTLEMENT_PAYOUT_INVALID");
             } else {
                 amount = minorUnitsToDecimal(payoutMinorUnits);
             }
+
         }
     } catch {
         errors.push("ORDER_SETTLEMENT_PAYOUT_INVALID");
@@ -2033,12 +2078,10 @@ async function getSettlements(options = {}) {
     };
 }
 
-async function getSettlementDetail(settlementId) {
-    const id = Number(settlementId);
 
-    if (!Number.isSafeInteger(id) || id <= 0) {
-        throw new Error("INVALID_AFFILIATE_SETTLEMENT_ID");
-    }
+async function getSettlementDetail(settlementId) {
+    const id = positiveSettlementId(settlementId);
+
 
     const [settlementRows] = await db.execute(
         `SELECT
@@ -2203,6 +2246,7 @@ function requireSettlementText(value, errorCode, maxLength) {
     return result;
 }
 
+
 async function confirmSettlement(settlementId, payload = {}, actorId) {
     const id = positiveSettlementId(settlementId);
     const confirmedBy = requireSettlementActor(actorId);
@@ -2223,6 +2267,10 @@ async function confirmSettlement(settlementId, payload = {}, actorId) {
 
     try {
         await conn.beginTransaction();
+
+        // =====================================================
+        // 1. LOCK SETTLEMENT
+        // =====================================================
 
         const [settlementRows] = await conn.execute(
             `SELECT
@@ -2251,30 +2299,57 @@ async function confirmSettlement(settlementId, payload = {}, actorId) {
             throw new Error("AFFILIATE_SETTLEMENT_ALREADY_REJECTED");
         }
 
-        if (String(settlement.network_code || "").toLowerCase() !== "lazada") {
-            throw new Error("AFFILIATE_SETTLEMENT_NETWORK_NOT_SUPPORTED");
+        // =====================================================
+        // 2. VALIDATE SETTLEMENT INFORMATION
+        // =====================================================
+
+        if (
+            String(settlement.network_code || "").toLowerCase() !==
+            "lazada"
+        ) {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_NETWORK_NOT_SUPPORTED"
+            );
         }
 
         if (!normalizeText(settlement.payment_advice_id)) {
-            throw new Error("AFFILIATE_SETTLEMENT_PAYMENT_ADVICE_REQUIRED");
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_PAYMENT_ADVICE_REQUIRED"
+            );
         }
 
-        if (normalizeCompareValue(settlement.currency) !== "VND") {
-            throw new Error("AFFILIATE_SETTLEMENT_CURRENCY_MUST_BE_VND");
+        if (
+            normalizeCompareValue(settlement.currency) !== "VND"
+        ) {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_CURRENCY_MUST_BE_VND"
+            );
         }
 
-        if (normalizeCompareValue(settlement.source_payment_status) !== "PAID") {
-            throw new Error("AFFILIATE_SETTLEMENT_SOURCE_PAYMENT_NOT_PAID");
+        if (
+            normalizeCompareValue(
+                settlement.source_payment_status
+            ) !== "PAID"
+        ) {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_SOURCE_PAYMENT_NOT_PAID"
+            );
         }
 
-        const settlementRawData = parseSettlementRawData(settlement.raw_data);
+        const settlementRawData = parseSettlementRawData(
+            settlement.raw_data
+        );
 
         if (settlementRawData.reportPairMatched !== true) {
-            throw new Error("AFFILIATE_SETTLEMENT_REPORTS_NOT_RECONCILED");
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_REPORTS_NOT_RECONCILED"
+            );
         }
 
-        // Khóa toàn bộ Order liên quan và Item tương ứng.
-        // Không sử dụng tổng tiền Settlement để suy ra payout từng Order.
+        // =====================================================
+        // 3. LOCK ALL ORDERS AND THEIR SETTLEMENT ITEMS
+        // =====================================================
+
         const [orderRows] = await conn.execute(
             `SELECT
                 o.id AS order_id,
@@ -2306,8 +2381,78 @@ async function confirmSettlement(settlementId, payload = {}, actorId) {
         );
 
         if (!orderRows.length) {
-            throw new Error("AFFILIATE_SETTLEMENT_ORDERS_NOT_FOUND");
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_ORDERS_NOT_FOUND"
+            );
         }
+
+        // =====================================================
+        // 4. LOCK AND VERIFY ALL SETTLEMENT ITEMS
+        // =====================================================
+
+        const [itemIntegrityRows] = await conn.execute(
+            `SELECT
+                si.id,
+                si.order_id,
+                o.id AS linked_order_id,
+                o.network_id AS order_network_id,
+                o.payment_advice_id AS order_payment_advice_id
+             FROM affiliate_settlement_items si
+             LEFT JOIN affiliate_orders o
+                ON o.id = si.order_id
+             WHERE si.settlement_id = ?
+             ORDER BY si.id ASC
+             FOR UPDATE`,
+            [id]
+        );
+
+        // Mỗi Order phải có đúng một Settlement Item.
+        const orderIds = new Set(
+            orderRows.map(row => String(row.order_id))
+        );
+
+        const itemOrderIds = new Set(
+            itemIntegrityRows.map(row => String(row.order_id))
+        );
+
+        const itemIds = new Set(
+            itemIntegrityRows.map(row => String(row.id))
+        );
+
+        if (
+            orderIds.size !== orderRows.length ||
+            itemOrderIds.size !== itemIntegrityRows.length ||
+            itemIds.size !== itemIntegrityRows.length ||
+            itemIntegrityRows.length !== orderRows.length
+        ) {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_ITEM_COUNT_MISMATCH"
+            );
+        }
+
+        // Kiểm tra từng Item có liên kết đúng Order,
+        // Network và Payment Advice.
+        for (const item of itemIntegrityRows) {
+            if (
+                !item.linked_order_id ||
+                !orderIds.has(String(item.order_id)) ||
+                String(item.order_network_id) !==
+                    String(settlement.network_id) ||
+                normalizeCompareValue(
+                    item.order_payment_advice_id
+                ) !== normalizeCompareValue(
+                    settlement.payment_advice_id
+                )
+            ) {
+                throw new Error(
+                    "AFFILIATE_SETTLEMENT_ORPHAN_OR_INVALID_ITEMS"
+                );
+            }
+        }
+
+        // =====================================================
+        // 5. VERIFY EACH ORDER
+        // =====================================================
 
         const terminalStatuses = [
             "cancelled",
@@ -2319,69 +2464,125 @@ async function confirmSettlement(settlementId, payload = {}, actorId) {
         ];
 
         for (const order of orderRows) {
+            // Settlement Item phải tồn tại.
             if (!order.settlement_item_id) {
-                throw new Error("AFFILIATE_SETTLEMENT_ORDER_ITEM_MISSING");
+                throw new Error(
+                    "AFFILIATE_SETTLEMENT_ORDER_ITEM_MISSING"
+                );
             }
 
+            // Item phải được đối soát thành công.
             if (order.reconciliation_status !== "matched") {
-                throw new Error("AFFILIATE_SETTLEMENT_ORDER_ITEMS_UNRESOLVED");
+                throw new Error(
+                    "AFFILIATE_SETTLEMENT_ORDER_ITEMS_UNRESOLVED"
+                );
             }
 
+            // Payment Advice phải khớp.
             if (
-                String(order.payment_advice_id || "") !==
-                String(settlement.payment_advice_id)
+                normalizeCompareValue(
+                    order.payment_advice_id
+                ) !== normalizeCompareValue(
+                    settlement.payment_advice_id
+                )
             ) {
-                throw new Error("AFFILIATE_SETTLEMENT_ORDER_ADVICE_MISMATCH");
+                throw new Error(
+                    "AFFILIATE_SETTLEMENT_ORDER_ADVICE_MISMATCH"
+                );
             }
 
+            // Currency phải là VND.
             if (
                 normalizeCompareValue(order.currency) !== "VND" ||
                 normalizeCompareValue(order.item_currency) !== "VND"
             ) {
-                throw new Error("AFFILIATE_SETTLEMENT_ORDER_CURRENCY_INVALID");
+                throw new Error(
+                    "AFFILIATE_SETTLEMENT_ORDER_CURRENCY_INVALID"
+                );
             }
 
+            // Chỉ chấp nhận đơn đã thanh toán và hợp lệ.
             if (
-                normalizeSettlementStatus(order.payment_status) !== "paid" ||
-                normalizeSettlementStatus(order.validity) !== "valid"
+                normalizeSettlementStatus(
+                    order.payment_status
+                ) !== "paid" ||
+                normalizeSettlementStatus(
+                    order.validity
+                ) !== "valid"
             ) {
-                throw new Error("AFFILIATE_SETTLEMENT_ORDER_NOT_ELIGIBLE");
+                throw new Error(
+                    "AFFILIATE_SETTLEMENT_ORDER_NOT_ELIGIBLE"
+                );
             }
 
+            // Không chấp nhận đơn đã hoàn trả hoặc bị hủy.
             if (
                 order.returned_time ||
                 terminalStatuses.includes(
-                    normalizeSettlementStatus(order.order_status)
+                    normalizeSettlementStatus(
+                        order.order_status
+                    )
                 ) ||
                 terminalStatuses.includes(
-                    normalizeSettlementStatus(order.validity)
+                    normalizeSettlementStatus(
+                        order.validity
+                    )
                 )
             ) {
-                throw new Error("AFFILIATE_SETTLEMENT_ORDER_TERMINAL");
+                throw new Error(
+                    "AFFILIATE_SETTLEMENT_ORDER_TERMINAL"
+                );
             }
+
+            // =================================================
+            // 6. EXACT DECIMAL AMOUNT COMPARISON
+            // =================================================
 
             let orderAmount;
             let itemAmount;
 
             try {
-                orderAmount = decimalToMinorUnits(order.payout);
-                itemAmount = decimalToMinorUnits(order.item_amount);
+                orderAmount = decimalToMinorUnits(
+                    order.payout
+                );
+
+                itemAmount = decimalToMinorUnits(
+                    order.item_amount
+                );
             } catch {
-                throw new Error("AFFILIATE_SETTLEMENT_ORDER_AMOUNT_INVALID");
+                throw new Error(
+                    "AFFILIATE_SETTLEMENT_ORDER_AMOUNT_INVALID"
+                );
             }
 
             if (
                 orderAmount === null ||
                 itemAmount === null ||
                 orderAmount < 0n ||
-                orderAmount % 100n !== 0n ||
-                itemAmount !== orderAmount
+                itemAmount < 0n
             ) {
-                throw new Error("AFFILIATE_SETTLEMENT_ORDER_AMOUNT_MISMATCH");
+                throw new Error(
+                    "AFFILIATE_SETTLEMENT_ORDER_AMOUNT_INVALID"
+                );
+            }
+
+            // Không làm tròn và không dùng Number để so sánh tiền.
+            // Cho phép chính xác 2 chữ số thập phân.
+            if (itemAmount !== orderAmount) {
+                throw new Error(
+                    "AFFILIATE_SETTLEMENT_ORDER_AMOUNT_MISMATCH"
+                );
             }
         }
 
-        const now = new Date().toISOString().slice(0, 19).replace("T", " ");
+        // =====================================================
+        // 7. BUILD MANUAL PAYMENT CONFIRMATION
+        // =====================================================
+
+        const now = new Date()
+            .toISOString()
+            .slice(0, 19)
+            .replace("T", " ");
 
         const confirmation = {
             proofReference,
@@ -2395,6 +2596,10 @@ async function confirmSettlement(settlementId, payload = {}, actorId) {
             ...settlementRawData,
             actualPaymentConfirmation: confirmation
         };
+
+        // =====================================================
+        // 8. UPDATE SETTLEMENT ATOMICALLY
+        // =====================================================
 
         const [updateResult] = await conn.execute(
             `UPDATE affiliate_settlements
@@ -2413,8 +2618,14 @@ async function confirmSettlement(settlementId, payload = {}, actorId) {
         );
 
         if (!updateResult.affectedRows) {
-            throw new Error("AFFILIATE_SETTLEMENT_CONFIRMATION_CONFLICT");
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_CONFIRMATION_CONFLICT"
+            );
         }
+
+        // =====================================================
+        // 9. COMMIT
+        // =====================================================
 
         await conn.commit();
 
@@ -2429,9 +2640,11 @@ async function confirmSettlement(settlementId, payload = {}, actorId) {
             actualPaymentConfirmed: true,
             affiliateCreditsIssued: false
         };
+
     } catch (error) {
         await conn.rollback();
         throw error;
+
     } finally {
         conn.release();
     }

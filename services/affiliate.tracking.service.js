@@ -342,13 +342,13 @@ async function getClickDestination(clickCode, requestInfo = {}) {
 
     await db.execute(
         `UPDATE affiliate_clicks
-         SET
+        SET
             ip_hash = ?,
             user_agent = ?,
-            clicked_at = NOW(),
-            first_clicked_at = COALESCE(first_clicked_at, NOW()),
+            clicked_at = COALESCE(clicked_at, NOW()),
+            first_clicked_at = COALESCE(first_clicked_at, clicked_at, NOW()),
             click_count = click_count + 1
-         WHERE id = ?`,
+        WHERE id = ?`,
         [
             ipHash,
             userAgent,

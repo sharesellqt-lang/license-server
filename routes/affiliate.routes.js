@@ -62,6 +62,35 @@ const ERROR_STATUS = {
     USER_NOT_FOUND: 404,
 };
 
+function decimalToMinor(value) {
+    const raw = String(value ?? "0").trim();
+
+    if (!/^-?\d+(?:\.\d{1,2})?$/.test(raw)) {
+        throw new Error(`Invalid decimal amount: ${raw}`);
+    }
+
+    const negative = raw.startsWith("-");
+    const normalized = negative ? raw.slice(1) : raw;
+    const [whole, fraction = ""] = normalized.split(".");
+
+    const minor =
+        BigInt(whole) * 100n +
+        BigInt(fraction.padEnd(2, "0"));
+
+    return negative ? -minor : minor;
+}
+
+function minorToDecimal(value) {
+    const amount = BigInt(value);
+    const negative = amount < 0n;
+    const absolute = negative ? -amount : amount;
+
+    const whole = absolute / 100n;
+    const fraction = String(absolute % 100n).padStart(2, "0");
+
+    return `${negative ? "-" : ""}${whole}.${fraction}`;
+}
+
 function getErrorStatus(error) {
     return ERROR_STATUS[error.message] || 500;
 }
@@ -562,18 +591,31 @@ router.get("/orders", async (req, res) => {
         return res.json({
             success: true,
             orders: rows,
-            stats: {
-                totalOrders: Number(stats.total_orders || 0),
-                validOrders: Number(stats.valid_orders || 0),
-                totalOrderAmount: Number(stats.total_order_amount || 0),
-                totalPayout: Number(stats.total_payout || 0),
-                byCurrency: currencyRows.map(row => ({
-                    currency: row.currency,
-                    orderCount: Number(row.order_count || 0),
-                    orderAmount: Number(row.order_amount || 0),
-                    payout: Number(row.payout || 0)
-                }))
-            },
+       stats: {
+            totalOrders: Number(stats.total_orders || 0),
+            validOrders: Number(stats.valid_orders || 0),
+
+            totalOrderAmount: minorToDecimal(
+                decimalToMinor(stats.total_order_amount)
+            ),
+
+            totalPayout: minorToDecimal(
+                decimalToMinor(stats.total_payout)
+            ),
+
+            byCurrency: currencyRows.map(row => ({
+                currency: row.currency,
+                orderCount: Number(row.order_count || 0),
+
+                orderAmount: minorToDecimal(
+                    decimalToMinor(row.order_amount)
+                ),
+
+                payout: minorToDecimal(
+                    decimalToMinor(row.payout)
+                )
+            }))
+             },
             pagination: {
                 page,
                 limit,
@@ -762,88 +804,90 @@ router.get("/commissions", async (req, res) => {
             params
         );
 
-        // Thống kê Credits thực tế từ Reward Wallet.
+        // Thống kê Credits thực tế, không JOIN trực tiếp để tránh nhân bản dòng.
         const [statsRows] = await db.execute(
             `SELECT
-                COALESCE(SUM(
-                    CASE
-                        WHEN rt.type = 'credit'
-                        THEN rt.amount
-                        ELSE 0
-                    END
-                ), 0) AS credited_amount,
-
-                COALESCE(SUM(
-                    CASE
-                        WHEN rt.type = 'reversal'
-                        THEN rt.amount
-                        ELSE 0
-                    END
-                ), 0) AS recovered_amount,
-
-                COUNT(DISTINCT c.id) AS total_records,
-
-                COALESCE(SUM(
-                    CASE
-                        WHEN c.status = 'pending'
-                         AND c.event_type IN ('commission', 'adjustment')
-                         AND c.currency = 'VND'
-                        THEN c.amount
-                        ELSE 0
-                    END
-                ), 0) AS pending_amount
-
-             FROM affiliate_commissions c
-
-             JOIN affiliate_orders o
-                ON o.id = c.order_id
-
-             LEFT JOIN reward_transactions rt
-                ON rt.user_id = ?
-               AND rt.source = 'affiliate'
-               AND (
-                    (
-                        rt.reference_type = 'affiliate_commission'
-                        AND CAST(rt.reference_id AS UNSIGNED) = c.id
-                        AND rt.type IN ('credit', 'reversal')
+                (
+                    SELECT COALESCE(SUM(rt.amount), 0)
+                    FROM reward_transactions rt
+                    WHERE rt.user_id = ?
+                    AND rt.source = 'affiliate'
+                    AND rt.type = 'credit'
+                    AND rt.reference_type = 'affiliate_commission'
+                    AND EXISTS (
+                        SELECT 1
+                        FROM affiliate_commissions c
+                        JOIN affiliate_orders o ON o.id = c.order_id
+                        JOIN affiliate_clicks ac ON ac.id = o.click_id
+                        WHERE c.id = CAST(rt.reference_id AS UNSIGNED)
+                            AND ac.user_id = ?
                     )
-                    OR
-                    (
-                        rt.reference_type = 'affiliate_credit_recovery'
-                        AND rt.type = 'reversal'
-                        AND EXISTS (
-                            SELECT 1
-                            FROM affiliate_credit_recoveries ar
-                            WHERE ar.id = CAST(rt.reference_id AS UNSIGNED)
-                              AND ar.commission_id = c.id
-                              AND ar.user_id = ?
+                ) AS credited_amount,
+
+                (
+                    SELECT COALESCE(SUM(rt.amount), 0)
+                    FROM reward_transactions rt
+                    WHERE rt.user_id = ?
+                    AND rt.source = 'affiliate'
+                    AND rt.type = 'reversal'
+                    AND (
+                        (
+                            rt.reference_type = 'affiliate_commission'
+                            AND EXISTS (
+                                SELECT 1
+                                FROM affiliate_commissions c
+                                JOIN affiliate_orders o ON o.id = c.order_id
+                                JOIN affiliate_clicks ac ON ac.id = o.click_id
+                                WHERE c.id = CAST(rt.reference_id AS UNSIGNED)
+                                    AND ac.user_id = ?
+                            )
+                        )
+                        OR
+                        (
+                            rt.reference_type = 'affiliate_credit_recovery'
+                            AND EXISTS (
+                                SELECT 1
+                                FROM affiliate_credit_recoveries ar
+                                WHERE ar.id = CAST(rt.reference_id AS UNSIGNED)
+                                    AND ar.user_id = ?
+                            )
                         )
                     )
-               )
+                ) AS recovered_amount,
 
-             ${baseWhere}`,
-            [userId, userId, ...baseParams]
+                (
+                    SELECT COUNT(*)
+                    FROM affiliate_commissions c
+                    JOIN affiliate_orders o ON o.id = c.order_id
+                    ${baseWhere}
+                ) AS total_records,
+
+                (
+                    SELECT COALESCE(SUM(c.amount), 0)
+                    FROM affiliate_commissions c
+                    JOIN affiliate_orders o ON o.id = c.order_id
+                    ${baseWhere}
+                    AND c.status = 'pending'
+                    AND c.event_type IN ('commission', 'adjustment')
+                    AND c.currency = 'VND'
+                ) AS pending_amount`,
+            [
+                userId,
+                userId,
+                userId,
+                userId,
+                userId,
+                ...baseParams
+            ]
         );
 
         const stats = statsRows[0] || {};
 
         const total = Number(countRows[0]?.total || 0);
 
-        // Chuyển DECIMAL từ MySQL thành BigInt an toàn.
-        // Chỉ chấp nhận số nguyên hoặc số thập phân có phần lẻ bằng 0.
-        const toCreditsBigInt = (value) => {
-            const normalized = String(value ?? "0").trim();
-
-            if (!/^-?\d+(?:\.0+)?$/.test(normalized)) {
-                throw new Error(`Invalid Credits amount: ${normalized}`);
-            }
-
-            return BigInt(normalized.split(".")[0]);
-        };
-
-        const creditedAmount = toCreditsBigInt(stats.credited_amount);
-        const recoveredAmount = toCreditsBigInt(stats.recovered_amount);
-        const pendingAmount = toCreditsBigInt(stats.pending_amount);
+        const creditedAmount = decimalToMinor(stats.credited_amount);
+        const recoveredAmount = decimalToMinor(stats.recovered_amount);
+        const pendingAmount = decimalToMinor(stats.pending_amount);
 
         return res.json({
             success: true,
@@ -860,10 +904,12 @@ router.get("/commissions", async (req, res) => {
 
             stats: {
                 totalRecords: Number(stats.total_records || 0),
-                creditedAmount: creditedAmount.toString(),
-                recoveredAmount: recoveredAmount.toString(),
-                netCredits: (creditedAmount - recoveredAmount).toString(),
-                pendingAmount: pendingAmount.toString()
+                creditedAmount: minorToDecimal(creditedAmount),
+                recoveredAmount: minorToDecimal(recoveredAmount),
+                netCredits: minorToDecimal(
+                    creditedAmount - recoveredAmount
+                ),
+                pendingAmount: minorToDecimal(pendingAmount)
             },
 
             pagination: {

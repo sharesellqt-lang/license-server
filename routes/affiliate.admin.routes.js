@@ -405,6 +405,18 @@ function sendError(res, error) {
 });
 }
 
+function parseDecimalMinor(value, errorCode) {
+    const raw = String(value ?? "").trim();
+
+    if (!/^\d+(?:\.\d{1,2})?$/.test(raw)) {
+        throw new Error(errorCode);
+    }
+
+    const [whole, fraction = ""] = raw.split(".");
+
+    return BigInt(whole) * 100n +
+        BigInt(fraction.padEnd(2, "0"));
+}
 
 async function getCommissionOrderContext(orderId) {
     const [rows] = await db.execute(
@@ -487,7 +499,11 @@ async function getCommissionOrderContext(orderId) {
         reasons.push("UNSUPPORTED_AFFILIATE_CURRENCY");
     }
 
-    if (!/^\d+(?:\.0+)?$/.test(payout)) {
+   let payoutMinor = null;
+
+    try {
+        payoutMinor = parseDecimalMinor(payout);
+    } catch {
         reasons.push(
             payout
                 ? "INVALID_AFFILIATE_PAYOUT_PRECISION"
@@ -608,16 +624,20 @@ async function getCommissionOrderContext(orderId) {
 
                     const itemAmount = String(item.amount ?? "").trim();
 
-                    if (!/^\d+(?:\.0+)?$/.test(itemAmount)) {
+                    try {
+                        const itemAmountMinor = parseDecimalMinor(itemAmount);
+
+                        if (
+                            payoutMinor === null ||
+                            itemAmountMinor !== payoutMinor
+                        ) {
+                            reasons.push(
+                                "AFFILIATE_ORDER_SETTLEMENT_AMOUNT_MISMATCH"
+                            );
+                        }
+                    } catch {
                         reasons.push(
                             "AFFILIATE_ORDER_SETTLEMENT_ITEM_AMOUNT_INVALID"
-                        );
-                    } else if (
-                        BigInt(itemAmount.split(".")[0]) !==
-                        BigInt(payout.split(".")[0])
-                    ) {
-                        reasons.push(
-                            "AFFILIATE_ORDER_SETTLEMENT_AMOUNT_MISMATCH"
                         );
                     }
                 }
@@ -2093,7 +2113,6 @@ router.post(
             }
 
             const parsed = parseAffiliateReportFile(req.file, options);
-
             const result = await settlementService.importSettlementReport(
                 parsed,
                 {
@@ -2103,10 +2122,6 @@ router.post(
                 }
             );
 
-            const network = await resolveNetwork(
-                conn,
-                options.networkCode || "lazada"
-            );
             return res.json({
                 success: true,
                 message: result.status === "empty"

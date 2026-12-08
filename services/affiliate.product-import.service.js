@@ -115,13 +115,26 @@ function normalizeFashionArray(value, allowedSet = null) {
         .map(item => {
             if (!allowedSet) return item;
 
-            const normalized = item
-                .toLowerCase()
-                .replace(/[\s-]+/g, "_");
+            const raw = item
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
 
-            return allowedSet.has(normalized)
-                ? normalized
-                : null;
+const aliases = {
+    "rat_gay": "very_thin",
+    "verythin": "very_thin",
+    "gay": "thin",
+    "can_doi": "normal",
+    "day_dan": "curvy",
+    "mum_mim": "heavy",
+    "lightmedium": "light_medium"
+};
+
+const normalized = aliases[raw] || raw;
+
+return allowedSet.has(normalized)
+    ? normalized
+    : null;
         })
         .filter(Boolean);
 
@@ -277,11 +290,9 @@ async function syncFashionMetadata(
     // Ưu tiên dữ liệu import, category chỉ làm fallback.
     // =====================================================
 
-    const categoryId = Number(
+   const categoryId = Number(
         categoryInfo?.categoryId ||
         categoryInfo?.id ||
-        row.categoryId ||
-        row.category_id ||
         0
     );
 
@@ -2551,23 +2562,13 @@ async function commitProductsImport(rows, options = {}) {
                         categoryInfo
                     );
 
-                   if (
-    Object.keys(updateData).length ||
-                        true
-                    ) {
-                        await conn.commit();
-                        transactionStarted = false;
+                await conn.commit();
+                transactionStarted = false;
 
-                        result.summary.updated++;
+                result.summary.updated++;
 
-                        // Enqueue sau khi toàn bộ dữ liệu đã commit.
-                        await enqueueFashionSafely(existing.id);
-                    } else {
-                        await conn.rollback();
-                        transactionStarted = false;
-
-                        result.summary.skipped++;
-                    }
+                // Enqueue sau khi dữ liệu đã commit.
+                await enqueueFashionSafely(existing.id);
 
                 } else {
                     // =====================================
