@@ -131,6 +131,7 @@ function getConversionTimePrecision(order) {
     return "datetime";
 }
 
+
 function normalizeDatePart(value) {
     if (!value) return null;
 
@@ -148,32 +149,61 @@ function normalizeDatePart(value) {
 
     if (!text) return null;
 
+    // MySQL DATETIME: YYYY-MM-DD HH:mm:ss
     const mysqlMatch = text.match(
-    /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?$/
+        /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?$/
     );
 
-    if (!match) return null;
+    if (mysqlMatch) {
+        const year = Number(mysqlMatch[1]);
+        const month = Number(mysqlMatch[2]);
+        const day = Number(mysqlMatch[3]);
 
-    const year = Number(match[1]);
-    const month = Number(match[2]);
-    const day = Number(match[3]);
+        const date = new Date(Date.UTC(year, month - 1, day));
 
-    const date = new Date(Date.UTC(year, month - 1, day));
+        if (
+            date.getUTCFullYear() !== year ||
+            date.getUTCMonth() + 1 !== month ||
+            date.getUTCDate() !== day
+        ) {
+            return null;
+        }
 
-    if (
-        date.getUTCFullYear() !== year ||
-        date.getUTCMonth() + 1 !== month ||
-        date.getUTCDate() !== day
-    ) {
-        return null;
+        return [
+            String(year).padStart(4, "0"),
+            String(month).padStart(2, "0"),
+            String(day).padStart(2, "0")
+        ].join("-");
     }
 
-    return [
-        String(year).padStart(4, "0"),
-        String(month).padStart(2, "0"),
-        String(day).padStart(2, "0")
-    ].join("-");
+    // YYYY-MM-DD hoặc YYYY/MM/DD
+    const dateMatch = text.match(/^(\d{4})[-/](\d{2})[-/](\d{2})$/);
+
+    if (dateMatch) {
+        const year = Number(dateMatch[1]);
+        const month = Number(dateMatch[2]);
+        const day = Number(dateMatch[3]);
+
+        const date = new Date(Date.UTC(year, month - 1, day));
+
+        if (
+            date.getUTCFullYear() !== year ||
+            date.getUTCMonth() + 1 !== month ||
+            date.getUTCDate() !== day
+        ) {
+            return null;
+        }
+
+        return [
+            String(year).padStart(4, "0"),
+            String(month).padStart(2, "0"),
+            String(day).padStart(2, "0")
+        ].join("-");
+    }
+
+    return null;
 }
+
 
 function normalizeDateTime(value) {
     if (!value) return null;
