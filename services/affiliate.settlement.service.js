@@ -3586,14 +3586,16 @@ async function getOrderPaymentReview(options = {}) {
                  AND EXISTS (
                     SELECT 1
                     FROM affiliate_settlement_import_rows bill
-                    WHERE bill.payment_advice_id = s.payment_advice_id
+                    WHERE bill.payment_advice_id COLLATE utf8mb4_unicode_ci
+                       = s.payment_advice_id COLLATE utf8mb4_unicode_ci
                       AND bill.report_type = 'payment_bill'
                       AND bill.reconciliation_status = 'matched'
                  )
                  AND EXISTS (
                     SELECT 1
                     FROM affiliate_settlement_import_rows advice
-                    WHERE advice.payment_advice_id = s.payment_advice_id
+                    WHERE advice.payment_advice_id COLLATE utf8mb4_unicode_ci
+                      = s.payment_advice_id COLLATE utf8mb4_unicode_ci
                       AND advice.report_type = 'payment_advice'
                       AND advice.reconciliation_status = 'matched'
                  )
@@ -3611,7 +3613,8 @@ async function getOrderPaymentReview(options = {}) {
 
         LEFT JOIN affiliate_settlements s
             ON s.network_id = o.network_id
-           AND s.payment_advice_id = o.payment_advice_id
+        AND s.payment_advice_id COLLATE utf8mb4_unicode_ci
+            = o.payment_advice_id COLLATE utf8mb4_unicode_ci
 
         LEFT JOIN (
             SELECT
