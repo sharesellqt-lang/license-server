@@ -3660,7 +3660,10 @@ async function getOrderPaymentReview(options = {}) {
         const clickCode = String(row.sub_id_1 || "").trim();
         const expectedUserId = String(row.sub_id_3 || "")
             .trim()
-            .replace(/^u/i, "");
+            .replace(/^u/i, "")
+            .trim();
+
+        const actualUserId = String(row.user_id ?? "").trim();
         const expectedProductId = String(row.sub_id_4 || "")
             .trim()
             .replace(/^p/i, "");
@@ -3673,8 +3676,8 @@ async function getOrderPaymentReview(options = {}) {
 
         const userMatched = Boolean(
             clickFound &&
-            expectedUserId &&
-            String(row.user_id) === expectedUserId
+            /^\d+$/.test(expectedUserId) &&
+            actualUserId === expectedUserId
         );
 
         const productMatched = Boolean(
