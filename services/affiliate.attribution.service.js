@@ -36,6 +36,7 @@ function normalizeSubId(value) {
     return String(value).trim();
 }
 
+
 function normalizeSkuForMatch(value) {
     return String(value || "")
         .trim()
@@ -52,8 +53,33 @@ function isSkuMatch(orderSku, productSku) {
         return true;
     }
 
-    return orderValue === productValue;
+    // Khớp chính xác.
+    if (orderValue === productValue) {
+        return true;
+    }
+
+    // Lazada: PRODUCTID_VNAMZ-SKUID
+    // Ví dụ: 3265921476_VNAMZ-15767256514
+    const lazadaMatch = orderValue.match(
+        /^\d+_VNAMZ-(\d+)$/
+    );
+
+    if (lazadaMatch) {
+        return lazadaMatch[1] === productValue;
+    }
+
+    // Trường hợp dữ liệu đảo chiều.
+    const reverseLazadaMatch = productValue.match(
+        /^\d+_VNAMZ-(\d+)$/
+    );
+
+    if (reverseLazadaMatch) {
+        return reverseLazadaMatch[1] === orderValue;
+    }
+
+    return false;
 }
+
 
 function parseRawData(value) {
     if (!value) return {};
