@@ -2666,9 +2666,9 @@ async function getSettlementDetail(settlementId) {
             o.click_id,
 
             ac.user_id AS attributed_user_id,
-
-            pc.confirmation_id,
-            pc.confirmation_status,
+            pc_rollup.confirmation_count,
+            pc.id AS confirmation_id,
+            pc.status AS confirmation_status,
             pc.proof_reference,
             pc.confirmation_note,
             pc.confirmed_by,
