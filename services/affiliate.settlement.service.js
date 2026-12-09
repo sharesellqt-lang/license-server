@@ -788,17 +788,6 @@ async function reconcileSettlementImports(options = {}) {
         const normalizeCurrency = value =>
             String(value || "").trim().toUpperCase();
 
-        const formatMinorUnits = value => {
-            const amount = BigInt(value);
-            const negative = amount < 0n;
-            const absolute = negative ? -amount : amount;
-
-            const whole = absolute / 100n;
-            const fraction = String(absolute % 100n).padStart(2, "0");
-
-            return `${negative ? "-" : ""}${whole}.${fraction}`;
-        };
-
         // Khóa staging trong lúc xác định phiên bản báo cáo mới nhất.
         const [sourceRows] = await conn.execute(
             `SELECT
@@ -910,7 +899,7 @@ async function reconcileSettlementImports(options = {}) {
                         errors.push("PAYMENT_ADVICE_INVOICE_STATUS_MISSING");
                     }
 
-                    if (!adviceData.amount) {
+                    if (adviceData.amount === null || adviceData.amount === "") {
                         errors.push("PAYMENT_ADVICE_AMOUNT_MISSING");
                     }
 
@@ -920,11 +909,11 @@ async function reconcileSettlementImports(options = {}) {
                 }
             }
 
-            let grossAmount = billData?.amount ?? null;
-            let netAmount = adviceData?.amount ?? null;
+            const grossAmount = billData?.amount ?? null;
+            const netAmount = adviceData?.amount ?? null;
+
             let grossMinor = null;
             let netMinor = null;
-            let grossNetAdjustment = null;
 
             const billCurrency = normalizeCurrency(
                 billData?.currency
@@ -961,18 +950,17 @@ async function reconcileSettlementImports(options = {}) {
             }
 
             if (billData && adviceData) {
-                // Bill: Gross - hoa hồng trước thuế.
-                // Advice: Net - khoản thanh toán cuối cùng.
-                if (grossAmount === null) {
+                // Kiểm tra sự tồn tại của từng khoản tiền độc lập.
+                if (grossAmount === null || grossAmount === "") {
                     errors.push("PAYMENT_BILL_AMOUNT_MISSING");
                 }
 
-                if (netAmount === null) {
+                if (netAmount === null || netAmount === "") {
                     errors.push("PAYMENT_ADVICE_AMOUNT_MISSING");
                 }
 
                 // Payment Bill: kiểm tra Gross độc lập.
-                if (grossAmount !== null) {
+                if (grossAmount !== null && grossAmount !== "") {
                     try {
                         grossMinor = decimalToMinorUnits(grossAmount);
 
@@ -985,7 +973,7 @@ async function reconcileSettlementImports(options = {}) {
                 }
 
                 // Payment Advice: kiểm tra Net độc lập.
-                if (netAmount !== null) {
+                if (netAmount !== null && netAmount !== "") {
                     try {
                         netMinor = decimalToMinorUnits(netAmount);
 
@@ -997,8 +985,8 @@ async function reconcileSettlementImports(options = {}) {
                     }
                 }
 
-                // Không đối chiếu Gross với Net.
-                grossNetAdjustment = null;
+                // Không so sánh Gross với Net.
+                // Không yêu cầu trạng thái thanh toán của hai file giống nhau.
 
                 // So sánh kỳ báo cáo.
                 if (
@@ -1009,12 +997,8 @@ async function reconcileSettlementImports(options = {}) {
                 ) {
                     errors.push("SETTLEMENT_PERIOD_MISMATCH");
                 }
-
-               
             }
 
-            // Không yêu cầu Gross = Net.
-            // Pair chỉ khớp khi ID, kỳ, trạng thái, Currency và số tiền hợp lệ.
             const reportPairMatched =
                 Boolean(bill && advice) &&
                 errors.length === 0;
@@ -1027,10 +1011,10 @@ async function reconcileSettlementImports(options = {}) {
 
             const note = reportPairMatched
                 ? [
-                    "Payment Bill và Payment Advice khớp ID, kỳ, trạng thái và Currency.",
+                    "Payment Bill và Payment Advice khớp ID, kỳ và Currency.",
                     `Gross: ${grossAmount} VND.`,
                     `Net: ${netAmount} VND.`,
-                    `Gross/Net adjustment: ${grossNetAdjustment} VND.`,
+                    "Gross và Net được kiểm tra độc lập.",
                     "Chưa xác nhận thanh toán hoặc đối soát đơn hàng."
                 ].join(" ")
                 : errors.join(", ");
@@ -1151,11 +1135,9 @@ async function reconcileSettlementImports(options = {}) {
                         adviceFinalAmount: netAmount,
                         netAmount,
 
-                        // Phần chênh lệch Gross - Net.
-                        // Không dùng khoản này làm tiền cấp Credits.
-                        grossNetAdjustment,
-
+                        // Không so sánh Gross với Net.
                         amountComparisonRule: "independent_validation",
+
                         reportPairMatched,
                         errors
                     });
@@ -1217,8 +1199,7 @@ async function reconcileSettlementImports(options = {}) {
                             advicePeriod,
                             adviceData?.generatedAt || null,
                             adviceData?.statusUpdatedAt || null,
-                            adviceData?.paymentStatus ||
-                                billData.paymentStatus,
+                            adviceData?.paymentStatus || null,
                             adviceData?.invoiceStatus || null,
                             billCurrency,
                             reportedAmount,
@@ -1253,14 +1234,11 @@ async function reconcileSettlementImports(options = {}) {
 
                 grossAmount,
                 netAmount,
-                grossNetAdjustment,
 
                 billAmount: grossAmount,
                 adviceFinalAmount: netAmount,
 
-                paymentStatus: adviceData?.paymentStatus ||
-                    billData?.paymentStatus ||
-                    null,
+                paymentStatus: adviceData?.paymentStatus || null,
 
                 reportPairMatched,
                 reconciliationStatus: rowStatus,
