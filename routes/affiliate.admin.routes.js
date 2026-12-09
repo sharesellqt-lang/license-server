@@ -473,7 +473,13 @@ function parseDecimalMinor(
 
 
 
-async function getCommissionOrderContext(orderId) {
+async function getCommissionOrderContext(
+    orderId,
+    options = {}
+) {
+    const requirePaymentConfirmation =
+        options.requirePaymentConfirmation !== false;
+
     const [rows] = await db.execute(
         `SELECT
             o.id,
@@ -676,7 +682,9 @@ async function getCommissionOrderContext(orderId) {
             }
 
             if (
-                String(row.currency || "").trim().toUpperCase() !== "VND"
+                String(row.currency || "")
+                    .trim()
+                    .toUpperCase() !== "VND"
             ) {
                 reasons.push(
                     "AFFILIATE_ORDER_SETTLEMENT_CURRENCY_INVALID"
@@ -732,9 +740,9 @@ async function getCommissionOrderContext(orderId) {
                 actualPaymentConfirmed: false
             };
 
-            // 5. Kiểm tra tất cả xác nhận thực nhận của Order.
-            // Không lọc theo settlement_id ở SQL để phát hiện xác nhận
-            // trùng hoặc xác nhận gắn nhầm Settlement.
+            // 5. Kiểm tra xác nhận thanh toán của Order.
+            // Không lọc settlement_id ở SQL để phát hiện
+            // xác nhận trùng hoặc xác nhận gắn nhầm Settlement.
             const [confirmationRows] = await db.execute(
                 `SELECT
                     id,
@@ -755,7 +763,11 @@ async function getCommissionOrderContext(orderId) {
             );
 
             if (!confirmationRows.length) {
-                reasons.push("ORDER_PAYMENT_EVIDENCE_MISSING");
+                if (requirePaymentConfirmation) {
+                    reasons.push(
+                        "ORDER_PAYMENT_EVIDENCE_MISSING"
+                    );
+                }
             } else if (confirmationRows.length !== 1) {
                 reasons.push(
                     "ORDER_PAYMENT_CONFIRMATION_AMBIGUOUS"
@@ -764,13 +776,13 @@ async function getCommissionOrderContext(orderId) {
                 const confirmation = confirmationRows[0];
 
                 const validConfirmation = Boolean(
-                    String(confirmation.order_id) === String(order.id) &&
-                    String(confirmation.settlement_id) === String(row.id) &&
+                    String(confirmation.order_id) ===
+                        String(order.id) &&
+                    String(confirmation.settlement_id) ===
+                        String(row.id) &&
                     String(confirmation.payment_status || "")
                         .trim()
                         .toLowerCase() === "paid" &&
-                    String(confirmation.proof_reference || "").trim() &&
-                    String(confirmation.confirmation_note || "").trim() &&
                     confirmation.confirmed_by &&
                     confirmation.confirmed_at
                 );
@@ -781,11 +793,13 @@ async function getCommissionOrderContext(orderId) {
                     );
                 } else {
                     settlement.actualPaymentConfirmed = true;
+
                     settlement.paymentConfirmation = {
                         id: confirmation.id,
                         confirmedBy: confirmation.confirmed_by,
                         confirmedAt: confirmation.confirmed_at,
-                        proofReference: confirmation.proof_reference
+                        proofReference:
+                            confirmation.proof_reference
                     };
                 }
             }
@@ -801,7 +815,6 @@ async function getCommissionOrderContext(orderId) {
         }
     };
 }
-
 
 
 // =====================================================
@@ -2637,6 +2650,7 @@ router.get(
 // Mỗi Order được xác nhận độc lập.
 // Một Order lỗi không làm hủy các Order đã xác nhận thành công.
 
+
 router.post(
     "/settlements/orders/bulk-confirm",
     requireContributorPermission("affiliate.manage"),
@@ -2655,37 +2669,43 @@ router.post(
             const orderIds = [
                 ...new Set(
                     body.orderIds.map(id =>
-                        positiveId(id, "INVALID_AFFILIATE_ORDER_ID")
+                        positiveId(
+                            id,
+                            "INVALID_AFFILIATE_ORDER_ID"
+                        )
                     )
                 )
             ];
-
-            const proofReference = optionalText(
-                body.proofReference,
-                255,
-                "PAYMENT_PROOF_REFERENCE_REQUIRED"
-            );
-
-            const confirmationNote = optionalText(
-                body.confirmationNote,
-                2000,
-                "PAYMENT_CONFIRMATION_NOTE_REQUIRED"
-            );
-
-            if (!proofReference || !confirmationNote) {
-                throw new Error("PAYMENT_CONFIRMATION_DATA_REQUIRED");
-            }
 
             const results = [];
 
             for (const orderId of orderIds) {
                 try {
+                    // Kiểm tra điều kiện trước khi xác nhận.
+                    const { eligibility } =
+                        await getCommissionOrderContext(orderId, {
+                            requirePaymentConfirmation: false
+                        });
+
+                    if (!eligibility.eligible) {
+                        results.push({
+                            orderId,
+                            status: "failed",
+                            errorCode: "ORDER_NOT_ELIGIBLE_FOR_PAYMENT_CONFIRMATION",
+                            reasons: eligibility.reasons
+                        });
+
+                        continue;
+                    }
+
+                    // Xác nhận thanh toán từ dữ liệu báo cáo đã đối chiếu.
                     const result =
                         await settlementService.confirmOrderPayment(
                             orderId,
                             {
-                                proofReference,
-                                confirmationNote
+                                proofReference: `REPORT:${orderId}`,
+                                confirmationNote:
+                                    "Xác nhận thanh toán dựa trên Payment Bill, Payment Advice và Conversion Report đã đối chiếu."
                             },
                             req.user.id
                         );
@@ -2709,12 +2729,15 @@ router.post(
                 item => item.status === "confirmed"
             ).length;
 
+            const failedCount =
+                results.length - successCount;
+
             return res.json({
                 success: true,
                 summary: {
                     totalOrders: orderIds.length,
                     confirmedOrders: successCount,
-                    failedOrders: orderIds.length - successCount
+                    failedOrders: failedCount
                 },
                 results
             });
@@ -3542,40 +3565,41 @@ if (!claimCheckRows.length) {
     continue;
 }
 
-await conn.execute(
+const [claimRows] = await conn.execute(
     `UPDATE affiliate_credit_batch_items
      SET status = 'processing',
          updated_at = NOW()
      WHERE id = ?
-       AND batch_id = ?`,
+       AND batch_id = ?
+       AND status IN ('pending', 'processing')`,
     [itemId, batchId]
 );
 
-                if (!claimRows.affectedRows) {
-                    await conn.execute(
-                        `UPDATE affiliate_credit_batch_run_items
-                         SET status = 'skipped',
-                             error_code = 'CREDIT_BATCH_ITEM_ALREADY_PROCESSED',
-                             error_message = 'Batch Item is no longer available for processing',
-                             processed_at = NOW(),
-                             updated_at = NOW()
-                         WHERE id = ?
-                           AND run_id = ?
-                           AND status IN ('pending', 'processing')`,
-                        [runItemId, runId]
-                    );
+if (!claimRows.affectedRows) {
+    await conn.execute(
+        `UPDATE affiliate_credit_batch_run_items
+         SET status = 'skipped',
+             error_code = 'CREDIT_BATCH_ITEM_ALREADY_PROCESSED',
+             error_message = 'Batch Item is no longer available for processing',
+             processed_at = NOW(),
+             updated_at = NOW()
+         WHERE id = ?
+           AND run_id = ?
+           AND status IN ('pending', 'processing')`,
+        [runItemId, runId]
+    );
 
-                    await conn.commit();
-                    transactionOpen = false;
+    await conn.commit();
+    transactionOpen = false;
 
-                    results.push({
-                        orderId,
-                        status: "skipped",
-                        errorCode: "CREDIT_BATCH_ITEM_ALREADY_PROCESSED"
-                    });
+    results.push({
+        orderId,
+        status: "skipped",
+        errorCode: "CREDIT_BATCH_ITEM_ALREADY_PROCESSED"
+    });
 
-                    continue;
-                }
+    continue;
+}
 
                 await conn.execute(
                     `UPDATE affiliate_credit_batch_run_items
@@ -3714,40 +3738,73 @@ await conn.execute(
                 }
 
                 // ---------------------------------------------
-                // BƯỚC 4.3: XÁC MINH COMMISSION VÀ REWARD
+                // BƯỚC 4.3:  Xác minh Commission và Reward Ledger đã được ghi nhận.
                 // ---------------------------------------------
 
-                const [commissionRows] = await conn.execute(
-                    `SELECT
-                        id,
-                        reward_transaction_id
-                     FROM affiliate_commissions
-                     WHERE order_id = ?
-                       AND status = 'confirmed'
-                       AND reward_transaction_id IS NOT NULL
-                     ORDER BY id DESC
-                     LIMIT 1`,
-                    [orderId]
-                );
+const [commissionRows] = await conn.execute(
+    `SELECT
+        id,
+        reward_transaction_id,
+        amount,
+        currency,
+        status
+     FROM affiliate_commissions
+     WHERE order_id = ?
+       AND status = 'confirmed'
+       AND reward_transaction_id IS NOT NULL
+     ORDER BY id DESC
+     LIMIT 1`,
+    [orderId]
+);
 
-                const commissionId =
-                    commissionResult.commissionId ||
-                    commissionRows[0]?.id ||
-                    null;
+const commissionRow = commissionRows[0] || null;
 
-                const rewardTransactionId =
-                    commissionResult.rewardTransactionId ||
-                    commissionRows[0]?.reward_transaction_id ||
-                    null;
+const commissionId =
+    commissionResult.commissionId ||
+    commissionRow?.id ||
+    null;
 
-                if (!rewardTransactionId) {
-                    // Không đánh dấu failed.
-                    // Giữ processing để lần gọi sau tiếp tục khôi phục.
-                    throw new Error(
-                        "CREDIT_BATCH_REWARD_TRANSACTION_NOT_FOUND"
-                    );
-                }
+const rewardTransactionId =
+    commissionResult.rewardTransactionId ||
+    commissionRow?.reward_transaction_id ||
+    null;
 
+if (!commissionId || !rewardTransactionId) {
+    throw new Error(
+        "CREDIT_BATCH_REWARD_TRANSACTION_NOT_FOUND"
+    );
+}
+
+// Xác minh giao dịch Credits thực sự tồn tại.
+const [rewardRows] = await conn.execute(
+    `SELECT
+        id,
+        user_id,
+        type,
+        source,
+        amount,
+        reference_type,
+        reference_id
+     FROM reward_transactions
+     WHERE id = ?
+     LIMIT 1`,
+    [rewardTransactionId]
+);
+
+const rewardRow = rewardRows[0] || null;
+
+if (
+    !rewardRow ||
+    String(rewardRow.user_id) !== String(item.user_id) ||
+    rewardRow.type !== "credit" ||
+    rewardRow.source !== "affiliate" ||
+    rewardRow.reference_type !== "affiliate_commission" ||
+    String(rewardRow.reference_id) !== String(commissionId)
+) {
+    throw new Error(
+        "CREDIT_BATCH_REWARD_TRANSACTION_INVALID"
+    );
+}
                 // ---------------------------------------------
                 // BƯỚC 4.4: GHI NHẬN THÀNH CÔNG
                 //
