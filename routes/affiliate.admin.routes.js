@@ -319,6 +319,18 @@ function sendError(res, error) {
         "INVALID_COMMISSION_ORDER_ID",
         "INVALID_AFFILIATE_ORDER_ID",
         "INVALID_AFFILIATE_SETTLEMENT_REVIEW_RESULT",
+        "INVALID_BULK_ORDER_IDS",
+        "PAYMENT_PROOF_REFERENCE_REQUIRED",
+        "PAYMENT_CONFIRMATION_NOTE_REQUIRED",
+        "PAYMENT_CONFIRMATION_DATA_REQUIRED",
+        "PAYMENT_REVOCATION_REASON_REQUIRED",
+        "INVALID_CREDIT_BATCH_ORDER_IDS",
+        "CREDIT_BATCH_DUPLICATE_ORDER",
+        "INVALID_CREDIT_BATCH_ID",
+        "INVALID_CREDIT_BATCH_STATUS",
+        "CREDIT_BATCH_NO_ELIGIBLE_ORDERS",
+        "INVALID_ORDER_REVIEW_RESULT",
+        "INVALID_ORDER_REVIEW_REASON",
     ];
 
     const notFoundErrors = [
@@ -336,6 +348,9 @@ function sendError(res, error) {
         "AFFILIATE_ORDER_SETTLEMENT_NOT_FOUND",
         "AFFILIATE_ORDER_SETTLEMENT_ITEM_NOT_FOUND",
         "AFFILIATE_ORDER_PAYMENT_CONFIRMATION_NOT_FOUND",
+        "AFFILIATE_ORDER_PAYMENT_CONFIRMATION_NOT_FOUND",
+        "CREDIT_BATCH_NOT_FOUND",
+        "CREDIT_BATCH_RUN_NOT_FOUND",
         
     ];
 
@@ -400,6 +415,17 @@ function sendError(res, error) {
         "ORDER_PAYMENT_CONFIRMATION_REQUIRED",
         "ORDER_PAYMENT_CONFIRMATION_CONFLICT",
         "ORDER_PAYMENT_CONFIRMATION_INVALID",
+        "ORDER_PAYMENT_EVIDENCE_MISSING",
+        "ORDER_PAYMENT_CONFIRMATION_AMBIGUOUS",
+        "ORDER_PAYMENT_CONFIRMATION_INVALID",
+        "AFFILIATE_ORDER_PAYMENT_CONFIRMATION_AMBIGUOUS",
+        "ORDER_CREDITS_RECOVERY_REQUIRED_BEFORE_REVOCATION",
+        "CREDIT_BATCH_NOT_DRAFT",
+        "CREDIT_BATCH_ITEM_ALREADY_PROCESSED",
+        "CREDIT_BATCH_USER_MISMATCH",
+        "CREDIT_BATCH_AMOUNT_CHANGED",
+        "CREDIT_BATCH_ALREADY_PROCESSING",
+        "CREDIT_BATCH_NOT_PROCESSABLE",
     ];
 
     let status = 500;
@@ -444,6 +470,7 @@ function parseDecimalMinor(
 
     return result;
 }
+
 
 
 async function getCommissionOrderContext(orderId) {
@@ -529,7 +556,7 @@ async function getCommissionOrderContext(orderId) {
         "invalid"
     ];
 
-    // 1. Click và User Attribution.
+    // 1. Attribution.
     if (
         !order.click_id ||
         !order.attributed_click_id ||
@@ -562,7 +589,7 @@ async function getCommissionOrderContext(orderId) {
         reasons.push("AFFILIATE_SUB_ID_1_MISMATCH");
     }
 
-    // 2. Trạng thái Order.
+    // 2. Order phải đủ điều kiện thanh toán.
     if (paymentStatus !== "paid") {
         reasons.push("ORDER_PAYMENT_NOT_CONFIRMED");
     }
@@ -596,12 +623,8 @@ async function getCommissionOrderContext(orderId) {
 
     let settlement = null;
 
-    // 4. Tìm Settlement và Settlement Item của chính Order.
-    // Settlement không cần status = confirmed.
-    if (
-        networkCode !== "lazada" ||
-        !paymentAdviceId
-    ) {
+    // 4. Settlement Item thuộc đúng Order.
+    if (networkCode !== "lazada" || !paymentAdviceId) {
         reasons.push("AFFILIATE_ORDER_SETTLEMENT_NOT_FOUND");
     } else {
         const [settlementRows] = await db.execute(
@@ -660,9 +683,7 @@ async function getCommissionOrderContext(orderId) {
                 );
             }
 
-            if (
-                row.reconciliation_status !== "matched"
-            ) {
+            if (row.reconciliation_status !== "matched") {
                 reasons.push(
                     "AFFILIATE_ORDER_SETTLEMENT_ITEM_NOT_MATCHED"
                 );
@@ -698,7 +719,6 @@ async function getCommissionOrderContext(orderId) {
                 );
             }
 
-            // Kiểm tra báo cáo Bill ↔ Advice đã đối soát.
             if (rawData.reportPairMatched !== true) {
                 reasons.push(
                     "AFFILIATE_SETTLEMENT_REPORT_PAIR_NOT_MATCHED"
@@ -712,46 +732,27 @@ async function getCommissionOrderContext(orderId) {
                 actualPaymentConfirmed: false
             };
 
-    // 5. Bằng chứng thanh toán phải thuộc đúng Order và Settlement.
-const [confirmationRows] = await db.execute(
-    `SELECT
-        id,
-        order_id,
-        settlement_id,
-        payment_status,
-        proof_reference,
-        confirmation_note,
-        confirmed_by,
-        confirmed_at,
-        status
-     FROM affiliate_order_payment_confirmations
-     WHERE order_id = ?
-       AND settlement_id = ?
-       AND status = 'confirmed'
-     ORDER BY id DESC
-     LIMIT 2`,
-    [order.id, row.id]
-);
-
-if (confirmationRows.length !== 1) {
-    throw new Error(
-        confirmationRows.length === 0
-            ? "ORDER_PAYMENT_CONFIRMATION_REQUIRED"
-            : "ORDER_PAYMENT_CONFIRMATION_CONFLICT"
-    );
-}
-
-const confirmation = confirmationRows[0];
-
-if (
-    String(confirmation.payment_status || "").trim().toUpperCase() !== "PAID" ||
-    !String(confirmation.proof_reference || "").trim() ||
-    !String(confirmation.confirmation_note || "").trim() ||
-    !confirmation.confirmed_by ||
-    !confirmation.confirmed_at
-) {
-    throw new Error("ORDER_PAYMENT_CONFIRMATION_INVALID");
-}
+            // 5. Kiểm tra tất cả xác nhận thực nhận của Order.
+            // Không lọc theo settlement_id ở SQL để phát hiện xác nhận
+            // trùng hoặc xác nhận gắn nhầm Settlement.
+            const [confirmationRows] = await db.execute(
+                `SELECT
+                    id,
+                    order_id,
+                    settlement_id,
+                    payment_status,
+                    proof_reference,
+                    confirmation_note,
+                    confirmed_by,
+                    confirmed_at,
+                    status
+                 FROM affiliate_order_payment_confirmations
+                 WHERE order_id = ?
+                   AND status = 'confirmed'
+                 ORDER BY id DESC
+                 LIMIT 2`,
+                [order.id]
+            );
 
             if (!confirmationRows.length) {
                 reasons.push("ORDER_PAYMENT_EVIDENCE_MISSING");
@@ -778,7 +779,7 @@ if (
                     reasons.push(
                         "ORDER_PAYMENT_CONFIRMATION_INVALID"
                     );
-                } else if (reasons.length === 0) {
+                } else {
                     settlement.actualPaymentConfirmed = true;
                     settlement.paymentConfirmation = {
                         id: confirmation.id,
@@ -800,6 +801,7 @@ if (
         }
     };
 }
+
 
 
 // =====================================================
@@ -2613,6 +2615,1831 @@ router.get(
             return res.json({
                 success: true,
                 ...result
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+// =====================================================
+// ORDER PAYMENT CONFIRMATION - BULK / REVOKE / EXPORT
+// =====================================================
+
+// POST /settlements/orders/bulk-confirm
+// Body:
+// {
+//   "orderIds": [1001, 1002],
+//   "proofReference": "BANK-TRANSFER-001",
+//   "confirmationNote": "Đã kiểm tra giao dịch ngân hàng"
+// }
+//
+// Mỗi Order được xác nhận độc lập.
+// Một Order lỗi không làm hủy các Order đã xác nhận thành công.
+
+router.post(
+    "/settlements/orders/bulk-confirm",
+    requireContributorPermission("affiliate.manage"),
+    async (req, res) => {
+        try {
+            const body = req.body || {};
+
+            if (
+                !Array.isArray(body.orderIds) ||
+                !body.orderIds.length ||
+                body.orderIds.length > 500
+            ) {
+                throw new Error("INVALID_BULK_ORDER_IDS");
+            }
+
+            const orderIds = [
+                ...new Set(
+                    body.orderIds.map(id =>
+                        positiveId(id, "INVALID_AFFILIATE_ORDER_ID")
+                    )
+                )
+            ];
+
+            const proofReference = optionalText(
+                body.proofReference,
+                255,
+                "PAYMENT_PROOF_REFERENCE_REQUIRED"
+            );
+
+            const confirmationNote = optionalText(
+                body.confirmationNote,
+                2000,
+                "PAYMENT_CONFIRMATION_NOTE_REQUIRED"
+            );
+
+            if (!proofReference || !confirmationNote) {
+                throw new Error("PAYMENT_CONFIRMATION_DATA_REQUIRED");
+            }
+
+            const results = [];
+
+            for (const orderId of orderIds) {
+                try {
+                    const result =
+                        await settlementService.confirmOrderPayment(
+                            orderId,
+                            {
+                                proofReference,
+                                confirmationNote
+                            },
+                            req.user.id
+                        );
+
+                    results.push({
+                        orderId,
+                        status: "confirmed",
+                        data: result
+                    });
+                } catch (error) {
+                    results.push({
+                        orderId,
+                        status: "failed",
+                        errorCode: error.message ||
+                            "ORDER_PAYMENT_CONFIRMATION_FAILED"
+                    });
+                }
+            }
+
+            const successCount = results.filter(
+                item => item.status === "confirmed"
+            ).length;
+
+            return res.json({
+                success: true,
+                summary: {
+                    totalOrders: orderIds.length,
+                    confirmedOrders: successCount,
+                    failedOrders: orderIds.length - successCount
+                },
+                results
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+
+// POST /settlements/orders/:orderId/payment-confirmation/revoke
+// Body: { "reason": "Xác nhận nhầm giao dịch" }
+//
+// Giữ lại lịch sử, không xóa bản ghi xác nhận.
+
+router.post(
+    "/settlements/orders/:orderId/payment-confirmation/revoke",
+    requireContributorPermission("affiliate.manage"),
+    async (req, res) => {
+        const conn = await db.getConnection();
+
+        try {
+            const orderId = positiveId(
+                req.params.orderId,
+                "INVALID_AFFILIATE_ORDER_ID"
+            );
+
+            const reason = optionalText(
+                req.body?.reason,
+                500,
+                "PAYMENT_REVOCATION_REASON_REQUIRED"
+            );
+
+            if (!reason) {
+                throw new Error(
+                    "PAYMENT_REVOCATION_REASON_REQUIRED"
+                );
+            }
+
+            await conn.beginTransaction();
+
+            const [orderRows] = await conn.execute(
+                `SELECT id
+                 FROM affiliate_orders
+                 WHERE id = ?
+                 LIMIT 1
+                 FOR UPDATE`,
+                [orderId]
+            );
+
+            if (!orderRows.length) {
+                throw new Error("AFFILIATE_ORDER_NOT_FOUND");
+            }
+
+            const [confirmationRows] = await conn.execute(
+                `SELECT
+                    id,
+                    settlement_id,
+                    status
+                 FROM affiliate_order_payment_confirmations
+                 WHERE order_id = ?
+                   AND status = 'confirmed'
+                 ORDER BY id DESC
+                 LIMIT 2
+                 FOR UPDATE`,
+                [orderId]
+            );
+
+            if (!confirmationRows.length) {
+                throw new Error(
+                    "AFFILIATE_ORDER_PAYMENT_CONFIRMATION_NOT_FOUND"
+                );
+            }
+
+            if (confirmationRows.length !== 1) {
+                throw new Error(
+                    "AFFILIATE_ORDER_PAYMENT_CONFIRMATION_AMBIGUOUS"
+                );
+            }
+
+            const confirmation = confirmationRows[0];
+
+            // Không thu hồi mù khi Order đã phát sinh Credits.
+            // Phải xử lý qua Commission/Recovery trước khi thu hồi.
+            const [commissionRows] = await conn.execute(
+                `SELECT
+                    id,
+                    reward_transaction_id
+                 FROM affiliate_commissions
+                 WHERE order_id = ?
+                   AND reward_transaction_id IS NOT NULL
+                 LIMIT 1`,
+                [orderId]
+            );
+
+            if (commissionRows.length) {
+                throw new Error(
+                    "ORDER_CREDITS_RECOVERY_REQUIRED_BEFORE_REVOCATION"
+                );
+            }
+
+            await conn.execute(
+                `UPDATE affiliate_order_payment_confirmations
+                 SET status = 'revoked',
+                     revoked_by = ?,
+                     revoked_at = NOW(),
+                     revocation_reason = ?,
+                     updated_at = NOW()
+                 WHERE id = ?
+                   AND status = 'confirmed'`,
+                [
+                    req.user.id,
+                    reason,
+                    confirmation.id
+                ]
+            );
+
+            await conn.commit();
+
+            return res.json({
+                success: true,
+                message: "ORDER_PAYMENT_CONFIRMATION_REVOKED",
+                data: {
+                    orderId,
+                    confirmationId: confirmation.id,
+                    settlementId: confirmation.settlement_id,
+                    status: "revoked",
+                    revokedBy: req.user.id,
+                    reason
+                }
+            });
+        } catch (error) {
+            await conn.rollback();
+            return sendError(res, error);
+        } finally {
+            conn.release();
+        }
+    }
+);
+
+
+// GET /settlements/orders/review/export
+// Xuất CSV toàn bộ dữ liệu review, không giới hạn 100 dòng.
+
+router.get(
+    "/settlements/orders/review/export",
+    requireContributorPermission("affiliate.view"),
+    async (req, res) => {
+        try {
+            const options = {
+                networkCode: req.query.networkCode || "lazada",
+                settlementId: optionalPositiveId(
+                    req.query.settlementId,
+                    "INVALID_AFFILIATE_SETTLEMENT_ID"
+                ),
+                userId: optionalPositiveId(
+                    req.query.userId,
+                    "INVALID_USER_ID"
+                ),
+                paymentStatus: optionalText(
+                    req.query.paymentStatus,
+                    80,
+                    "INVALID_ORDER_PAYMENT_STATUS"
+                ),
+                search: optionalText(
+                    req.query.search,
+                    150,
+                    "INVALID_SEARCH_KEYWORD"
+                ),
+                  result: optionalEnum(
+                    req.query.result,
+                    ["passed", "failed", "pending"],
+                    "INVALID_AFFILIATE_SETTLEMENT_REVIEW_RESULT"
+                ),
+                reason: optionalText(
+                    req.query.reason,
+                    100,
+                    "INVALID_SEARCH_KEYWORD"
+                )
+            };
+
+            const allItems = [];
+            let page = 1;
+            let total = 0;
+
+            do {
+                const result =
+                    await settlementService.getOrderPaymentReview({
+                        ...options,
+                        page,
+                        limit: 100
+                    });
+
+                total = result.total;
+                allItems.push(...result.items);
+                page++;
+            } while (allItems.length < total);
+
+            const columns = [
+                ["orderId", "Order ID"],
+                ["userId", "User ID"],
+                ["networkCode", "Network"],
+                ["externalCheckoutId", "Checkout ID"],
+                ["externalSubOrderId", "Sub Order ID"],
+                ["productName", "Product"],
+                ["paymentAdviceId", "Payment Advice ID"],
+                ["paymentStatus", "Conversion Payment Status"],
+                ["payout", "Payout"],
+                ["currency", "Currency"],
+                ["settlementId", "Settlement ID"],
+                ["settlementStatus", "Settlement Status"],
+                ["result", "Review Result"],
+                ["reasons", "Reasons"],
+                ["proofReference", "Proof Reference"],
+                ["confirmedAt", "Confirmed At"]
+            ];
+
+            const escapeCsv = value => {
+                let text = Array.isArray(value)
+                    ? value.join("; ")
+                    : value === null || value === undefined
+                        ? ""
+                        : String(value);
+
+                // Ngăn CSV Formula Injection.
+                if (/^[=+\-@]/.test(text)) {
+                    text = "'" + text;
+                }
+
+                return `"${text.replace(/"/g, '""')}"`;
+            };
+
+            const lines = [
+                columns.map(column => escapeCsv(column[1])).join(",")
+            ];
+
+            for (const item of allItems) {
+                const row = {
+                    ...item,
+                    reasons: item.reasons,
+                    proofReference:
+                        item.paymentConfirmation?.proofReference || "",
+                    confirmedAt:
+                        item.paymentConfirmation?.confirmedAt || ""
+                };
+
+                lines.push(
+                    columns.map(column =>
+                        escapeCsv(row[column[0]])
+                    ).join(",")
+                );
+            }
+
+            const csv = "\uFEFF" + lines.join("\r\n");
+
+            res.setHeader(
+                "Content-Type",
+                "text/csv; charset=utf-8"
+            );
+
+            res.setHeader(
+                "Content-Disposition",
+                'attachment; filename="affiliate-order-payment-review.csv"'
+            );
+
+            return res.send(csv);
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+
+// =====================================================
+// AFFILIATE CREDITS BATCH
+// =====================================================
+
+function creditsToMinor(value) {
+    const text = String(value ?? "").trim();
+
+    if (!/^\d+(?:\.\d{1,2})?$/.test(text)) {
+        throw new Error("INVALID_AFFILIATE_PAYOUT");
+    }
+
+    const [whole, fraction = ""] = text.split(".");
+    return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0"));
+}
+
+function creditsFromMinor(value) {
+    const amount = BigInt(value);
+    const whole = amount / 100n;
+    const fraction = (amount % 100n).toString().padStart(2, "0");
+    return `${whole}.${fraction}`;
+}
+
+function makeCreditBatchCode() {
+    return `AFF-${Date.now()}-${require("crypto")
+        .randomBytes(4)
+        .toString("hex")
+        .toUpperCase()}`;
+}
+
+function normalizeBatchOrderIds(value) {
+    if (!Array.isArray(value) || !value.length || value.length > 500) {
+        throw new Error("INVALID_CREDIT_BATCH_ORDER_IDS");
+    }
+
+    const ids = value.map(id =>
+        positiveId(id, "INVALID_AFFILIATE_ORDER_ID")
+    );
+
+    if (new Set(ids).size !== ids.length) {
+        throw new Error("CREDIT_BATCH_DUPLICATE_ORDER");
+    }
+
+    return ids;
+}
+
+async function buildCreditBatchPreview(orderIds) {
+    const results = [];
+    const eligibleOrders = [];
+    let totalMinor = 0n;
+
+    for (const orderId of orderIds) {
+        try {
+            const context = await getCommissionOrderContext(orderId);
+
+            if (!context.eligibility.eligible) {
+                results.push({
+                    orderId,
+                    eligible: false,
+                    reasons: context.eligibility.reasons
+                });
+                continue;
+            }
+
+            const [existingCommissionRows] = await db.execute(
+    `SELECT id, reward_transaction_id
+     FROM affiliate_commissions
+     WHERE order_id = ?
+       AND status = 'confirmed'
+       AND reward_transaction_id IS NOT NULL
+     ORDER BY id DESC
+     LIMIT 1`,
+    [orderId]
+);
+
+if (existingCommissionRows.length) {
+    results.push({
+        orderId,
+        eligible: false,
+        reasons: ["AFFILIATE_ORDER_COMMISSION_ALREADY_ISSUED"],
+        commissionId: existingCommissionRows[0].id,
+        rewardTransactionId:
+            existingCommissionRows[0].reward_transaction_id
+    });
+    continue;
+}
+
+            const order = context.order;
+            const amountMinor = creditsToMinor(order.payout);
+
+            if (amountMinor <= 0n) {
+                results.push({
+                    orderId,
+                    eligible: false,
+                    reasons: ["INVALID_AFFILIATE_PAYOUT"]
+                });
+                continue;
+            }
+
+            const item = {
+                orderId: String(order.id),
+                userId: Number(order.attributed_user_id),
+                networkCode: order.network_code,
+                productName: order.product_name,
+                paymentAdviceId: order.payment_advice_id,
+                settlementId: String(context.settlement.id),
+                payout: String(order.payout),
+                creditsAmount: creditsFromMinor(amountMinor)
+            };
+
+            eligibleOrders.push(item);
+            totalMinor += amountMinor;
+
+            results.push({
+                ...item,
+                eligible: true,
+                reasons: []
+            });
+        } catch (error) {
+            results.push({
+                orderId,
+                eligible: false,
+                reasons: [error.message || "CREDIT_BATCH_PREVIEW_FAILED"]
+            });
+        }
+    }
+
+    const userIds = new Set(
+        eligibleOrders.map(item => String(item.userId))
+    );
+
+    return {
+        summary: {
+            totalOrders: orderIds.length,
+            eligibleOrders: eligibleOrders.length,
+            rejectedOrders: orderIds.length - eligibleOrders.length,
+            totalUsers: userIds.size,
+            totalCredits: creditsFromMinor(totalMinor)
+        },
+        eligibleOrders,
+        results
+    };
+}
+
+
+// POST /credits/batches/preview
+// Body: { orderIds: [1001, 1002] }
+
+router.post(
+    "/credits/batches/preview",
+    requireContributorPermission("affiliate.manage"),
+    async (req, res) => {
+        try {
+            const orderIds = normalizeBatchOrderIds(
+                req.body?.orderIds
+            );
+
+            const preview = await buildCreditBatchPreview(orderIds);
+
+            return res.json({
+                success: true,
+                ...preview
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+
+// POST /credits/batches
+// Tạo batch từ các Order đã được xác nhận thực nhận.
+// Không cộng Credits tại bước này.
+
+router.post(
+    "/credits/batches",
+    requireContributorPermission("affiliate.manage"),
+    async (req, res) => {
+        const conn = await db.getConnection();
+
+        try {
+            const orderIds = normalizeBatchOrderIds(
+                req.body?.orderIds
+            );
+
+            const preview = await buildCreditBatchPreview(orderIds);
+
+            if (!preview.eligibleOrders.length) {
+                throw new Error("CREDIT_BATCH_NO_ELIGIBLE_ORDERS");
+            }
+
+            await conn.beginTransaction();
+
+            const batchCode = makeCreditBatchCode();
+
+            const [batchResult] = await conn.execute(
+                `INSERT INTO affiliate_credit_batches (
+                    batch_code,
+                    status,
+                    total_users,
+                    total_orders,
+                    total_credits,
+                    success_orders,
+                    failed_orders,
+                    skipped_orders,
+                    processed_credits,
+                    created_by,
+                    metadata
+                ) VALUES (
+                    ?, 'draft', ?, ?, ?, 0, 0, ?, 0, ?, ?
+                )`,
+                [
+                    batchCode,
+                    preview.summary.totalUsers,
+                    preview.eligibleOrders.length,
+                    preview.summary.totalCredits,
+                    0,
+                    req.user.id,
+                    JSON.stringify({
+                        requestedOrderIds: orderIds,
+                        rejectedOrders: preview.results.filter(
+                            item => !item.eligible
+                        )
+                    })
+                ]
+            );
+
+            const batchId = batchResult.insertId;
+
+            for (const item of preview.eligibleOrders) {
+                await conn.execute(
+                    `INSERT INTO affiliate_credit_batch_items (
+                        batch_id,
+                        order_id,
+                        user_id,
+                        credits_amount,
+                        status,
+                        metadata
+                    ) VALUES (?, ?, ?, ?, 'pending', ?)`,
+                    [
+                        batchId,
+                        item.orderId,
+                        item.userId,
+                        item.creditsAmount,
+                        JSON.stringify({
+                            networkCode: item.networkCode,
+                            productName: item.productName,
+                            paymentAdviceId: item.paymentAdviceId,
+                            settlementId: item.settlementId
+                        })
+                    ]
+                );
+            }
+
+            await conn.commit();
+
+            return res.status(201).json({
+                success: true,
+                message: "CREDIT_BATCH_CREATED",
+                batch: {
+                    id: String(batchId),
+                    batchCode,
+                    status: "draft",
+                    ...preview.summary
+                },
+                rejectedOrders: preview.results.filter(
+                    item => !item.eligible
+                )
+            });
+        } catch (error) {
+            await conn.rollback();
+            return sendError(res, error);
+        } finally {
+            conn.release();
+        }
+    }
+);
+
+
+// POST /credits/batches/:id/process
+// Xử lý từng Order độc lập qua Commission Service.
+// Không ghi Credits trực tiếp ở route này.
+
+
+router.post(
+    "/credits/batches/:id/process",
+    requireContributorPermission("affiliate.manage"),
+    async (req, res) => {
+        const conn = await db.getConnection();
+
+        let batchId = null;
+        let runId = null;
+        let lockName = null;
+        let lockAcquired = false;
+        let transactionOpen = false;
+
+        try {
+            batchId = positiveId(
+                req.params.id,
+                "INVALID_CREDIT_BATCH_ID"
+            );
+
+            lockName = `affiliate_credit_batch:${batchId}`;
+
+            // -------------------------------------------------
+            // 1. KHÓA ĐỘC QUYỀN BATCH
+            // -------------------------------------------------
+
+            const [lockRows] = await conn.execute(
+                `SELECT GET_LOCK(?, 0) AS acquired`,
+                [lockName]
+            );
+
+            lockAcquired = Number(lockRows[0]?.acquired) === 1;
+
+            if (!lockAcquired) {
+                throw new Error("CREDIT_BATCH_ALREADY_PROCESSING");
+            }
+
+            await conn.beginTransaction();
+            transactionOpen = true;
+
+            const [batchRows] = await conn.execute(
+                `SELECT *
+                 FROM affiliate_credit_batches
+                 WHERE id = ?
+                 LIMIT 1
+                 FOR UPDATE`,
+                [batchId]
+            );
+
+            if (!batchRows.length) {
+                throw new Error("CREDIT_BATCH_NOT_FOUND");
+            }
+
+            const batch = batchRows[0];
+
+            if (!["draft", "processing"].includes(batch.status)) {
+                throw new Error("CREDIT_BATCH_NOT_PROCESSABLE");
+            }
+
+            // -------------------------------------------------
+            // 2. TÌM RUN ĐANG DỞ HOẶC TẠO RUN MỚI
+            // -------------------------------------------------
+
+            const [activeRunRows] = await conn.execute(
+                `SELECT *
+                 FROM affiliate_credit_batch_runs
+                 WHERE batch_id = ?
+                   AND status = 'processing'
+                 ORDER BY run_no DESC
+                 LIMIT 1
+                 FOR UPDATE`,
+                [batchId]
+            );
+
+            let run = activeRunRows[0] || null;
+
+            if (run) {
+                // Tiếp tục đúng Run cũ.
+                runId = String(run.id);
+
+            } else {
+                const [numberRows] = await conn.execute(
+                    `SELECT COALESCE(MAX(run_no), 0) + 1 AS next_run_no
+                     FROM affiliate_credit_batch_runs
+                     WHERE batch_id = ?`,
+                    [batchId]
+                );
+
+                const nextRunNo = Number(
+                    numberRows[0]?.next_run_no || 1
+                );
+
+                const [insertRun] = await conn.execute(
+                    `INSERT INTO affiliate_credit_batch_runs (
+                        batch_id,
+                        run_no,
+                        status,
+                        triggered_by,
+                        total_orders,
+                        success_orders,
+                        failed_orders,
+                        skipped_orders,
+                        total_credits,
+                        processed_credits,
+                        started_at,
+                        metadata
+                    ) VALUES (?, ?, 'processing', ?, 0, 0, 0, 0, 0.00, 0.00, NOW(), ?)`,
+                    [
+                        batchId,
+                        nextRunNo,
+                        req.user.id,
+                        JSON.stringify({
+                            resumed: false
+                        })
+                    ]
+                );
+
+                runId = String(insertRun.insertId);
+                run = {
+                    id: runId,
+                    run_no: nextRunNo
+                };
+            }
+
+            // Đưa các Batch Item đang chờ hoặc đang xử lý
+            // vào Run hiện tại.
+            //
+            // UNIQUE(run_id, batch_item_id) bảo đảm không tạo
+            // trùng lịch sử khi tiếp tục Run.
+
+            await conn.execute(
+                `INSERT IGNORE INTO affiliate_credit_batch_run_items (
+                    run_id,
+                    batch_item_id,
+                    order_id,
+                    user_id,
+                    commission_id,
+                    reward_transaction_id,
+                    credits_amount,
+                    status,
+                    started_at,
+                    processed_at,
+                    metadata
+                )
+                SELECT
+                    ?,
+                    i.id,
+                    i.order_id,
+                    i.user_id,
+                    i.commission_id,
+                    i.reward_transaction_id,
+                    i.credits_amount,
+                    CASE
+                        WHEN i.status = 'processing'
+                        THEN 'processing'
+                        ELSE 'pending'
+                    END,
+                    NULL,
+                    NULL,
+                    JSON_OBJECT('recovered', i.status = 'processing')
+                FROM affiliate_credit_batch_items i
+                WHERE i.batch_id = ?
+                  AND i.status IN ('pending', 'processing')`,
+                [runId, batchId]
+            );
+
+            // Đồng bộ tổng số Order và Credits dự kiến của Run.
+            await conn.execute(
+                `UPDATE affiliate_credit_batch_runs r
+                 SET total_orders = (
+                        SELECT COUNT(*)
+                        FROM affiliate_credit_batch_run_items ri
+                        WHERE ri.run_id = r.id
+                    ),
+                    total_credits = (
+                        SELECT COALESCE(SUM(ri.credits_amount), 0.00)
+                        FROM affiliate_credit_batch_run_items ri
+                        WHERE ri.run_id = r.id
+                    ),
+                    updated_at = NOW()
+                 WHERE r.id = ?`,
+                [runId]
+            );
+
+            await conn.execute(
+                `UPDATE affiliate_credit_batches
+                 SET status = 'processing',
+                     approved_by = COALESCE(approved_by, ?),
+                     approved_at = COALESCE(approved_at, NOW()),
+                     started_at = COALESCE(started_at, NOW()),
+                     completed_at = NULL,
+                     updated_at = NOW()
+                 WHERE id = ?`,
+                [req.user.id, batchId]
+            );
+
+            await conn.commit();
+            transactionOpen = false;
+
+            // -------------------------------------------------
+            // 3. LẤY CÁC ITEM CẦN XỬ LÝ TRONG RUN
+            // -------------------------------------------------
+
+            const [items] = await conn.execute(
+                `SELECT
+                    i.*,
+                    ri.id AS run_item_id,
+                    ri.status AS run_item_status
+                 FROM affiliate_credit_batch_items i
+                 INNER JOIN affiliate_credit_batch_run_items ri
+                    ON ri.batch_item_id = i.id
+                   AND ri.run_id = ?
+                 WHERE i.batch_id = ?
+                   AND i.status IN ('pending', 'processing')
+                   AND ri.status IN ('pending', 'processing')
+                 ORDER BY i.id ASC`,
+                [runId, batchId]
+            );
+
+            const results = [];
+
+            // -------------------------------------------------
+            // 4. XỬ LÝ TỪNG ORDER
+            // -------------------------------------------------
+
+            for (const item of items) {
+                const itemId = String(item.id);
+                const runItemId = String(item.run_item_id);
+                const orderId = String(item.order_id);
+
+                // Claim Item trước khi xử lý.
+                // Nếu không claim được thì không xử lý tiếp.
+
+                await conn.beginTransaction();
+                transactionOpen = true;
+
+                const [claimRows] = await conn.execute(
+                    `UPDATE affiliate_credit_batch_items
+                     SET status = 'processing',
+                         updated_at = NOW()
+                     WHERE id = ?
+                       AND batch_id = ?
+                       AND status IN ('pending', 'processing')`,
+                    [itemId, batchId]
+                );
+
+                if (!claimRows.affectedRows) {
+                    await conn.execute(
+                        `UPDATE affiliate_credit_batch_run_items
+                         SET status = 'skipped',
+                             error_code = 'CREDIT_BATCH_ITEM_ALREADY_PROCESSED',
+                             error_message = 'Batch Item is no longer available for processing',
+                             processed_at = NOW(),
+                             updated_at = NOW()
+                         WHERE id = ?
+                           AND run_id = ?
+                           AND status IN ('pending', 'processing')`,
+                        [runItemId, runId]
+                    );
+
+                    await conn.commit();
+                    transactionOpen = false;
+
+                    results.push({
+                        orderId,
+                        status: "skipped",
+                        errorCode: "CREDIT_BATCH_ITEM_ALREADY_PROCESSED"
+                    });
+
+                    continue;
+                }
+
+                await conn.execute(
+                    `UPDATE affiliate_credit_batch_run_items
+                     SET status = 'processing',
+                         started_at = COALESCE(started_at, NOW()),
+                         error_code = NULL,
+                         error_message = NULL,
+                         updated_at = NOW()
+                     WHERE id = ?
+                       AND run_id = ?
+                       AND status IN ('pending', 'processing')`,
+                    [runItemId, runId]
+                );
+
+                await conn.commit();
+                transactionOpen = false;
+
+                // Hàm ghi nhận lỗi đồng thời vào Batch Item
+                // và Run Item.
+                const markItemFailed = async (error) => {
+                    const errorCode = String(
+                        error.message ||
+                        "CREDIT_PROCESS_FAILED"
+                    ).slice(0, 100);
+
+                    const errorMessage = String(
+                        error.message ||
+                        "Credit processing failed"
+                    ).slice(0, 2000);
+
+                    await conn.beginTransaction();
+                    transactionOpen = true;
+
+                    await conn.execute(
+                        `UPDATE affiliate_credit_batch_items
+                         SET status = 'failed',
+                             error_code = ?,
+                             error_message = ?,
+                             processed_at = NOW(),
+                             updated_at = NOW()
+                         WHERE id = ?
+                           AND batch_id = ?
+                           AND status = 'processing'`,
+                        [
+                            errorCode,
+                            errorMessage,
+                            itemId,
+                            batchId
+                        ]
+                    );
+
+                    await conn.execute(
+                        `UPDATE affiliate_credit_batch_run_items
+                         SET status = 'failed',
+                             error_code = ?,
+                             error_message = ?,
+                             processed_at = NOW(),
+                             updated_at = NOW()
+                         WHERE id = ?
+                           AND run_id = ?
+                           AND status = 'processing'`,
+                        [
+                            errorCode,
+                            errorMessage,
+                            runItemId,
+                            runId
+                        ]
+                    );
+
+                    await conn.commit();
+                    transactionOpen = false;
+
+                    results.push({
+                        orderId,
+                        status: "failed",
+                        errorCode
+                    });
+                };
+
+                // ---------------------------------------------
+                // BƯỚC 4.1: KIỂM TRA LẠI ĐIỀU KIỆN ORDER
+                // ---------------------------------------------
+
+                try {
+                    const context = await getCommissionOrderContext(
+                        orderId
+                    );
+
+                    if (!context.eligibility.eligible) {
+                        throw new Error(
+                            context.eligibility.reasons.join(",") ||
+                            "ORDER_NOT_ELIGIBLE"
+                        );
+                    }
+
+                    if (
+                        String(context.order.attributed_user_id) !==
+                        String(item.user_id)
+                    ) {
+                        throw new Error("CREDIT_BATCH_USER_MISMATCH");
+                    }
+
+                    if (
+                        creditsToMinor(context.order.payout) !==
+                        creditsToMinor(item.credits_amount)
+                    ) {
+                        throw new Error("CREDIT_BATCH_AMOUNT_CHANGED");
+                    }
+
+                } catch (error) {
+                    await markItemFailed(error);
+                    continue;
+                }
+
+                // ---------------------------------------------
+                // BƯỚC 4.2: GỌI COMMISSION SERVICE
+                // ---------------------------------------------
+
+                let commissionResult = null;
+
+                try {
+                    commissionResult =
+                        await commissionService.processOrderCommission(
+                            orderId
+                        );
+
+                    if (!commissionResult?.success) {
+                        throw new Error(
+                            "AFFILIATE_COMMISSION_PROCESS_FAILED"
+                        );
+                    }
+
+                } catch (error) {
+                    await markItemFailed(error);
+                    continue;
+                }
+
+                // ---------------------------------------------
+                // BƯỚC 4.3: XÁC MINH COMMISSION VÀ REWARD
+                // ---------------------------------------------
+
+                const [commissionRows] = await conn.execute(
+                    `SELECT
+                        id,
+                        reward_transaction_id
+                     FROM affiliate_commissions
+                     WHERE order_id = ?
+                       AND status = 'confirmed'
+                       AND reward_transaction_id IS NOT NULL
+                     ORDER BY id DESC
+                     LIMIT 1`,
+                    [orderId]
+                );
+
+                const commissionId =
+                    commissionResult.commissionId ||
+                    commissionRows[0]?.id ||
+                    null;
+
+                const rewardTransactionId =
+                    commissionResult.rewardTransactionId ||
+                    commissionRows[0]?.reward_transaction_id ||
+                    null;
+
+                if (!rewardTransactionId) {
+                    // Không đánh dấu failed.
+                    // Giữ processing để lần gọi sau tiếp tục khôi phục.
+                    throw new Error(
+                        "CREDIT_BATCH_REWARD_TRANSACTION_NOT_FOUND"
+                    );
+                }
+
+                // ---------------------------------------------
+                // BƯỚC 4.4: GHI NHẬN THÀNH CÔNG
+                //
+                // Hai bảng cập nhật cùng transaction.
+                // ---------------------------------------------
+
+                await conn.beginTransaction();
+                transactionOpen = true;
+
+                await conn.execute(
+                    `UPDATE affiliate_credit_batch_items
+                     SET commission_id = ?,
+                         reward_transaction_id = ?,
+                         status = 'succeeded',
+                         error_code = NULL,
+                         error_message = NULL,
+                         processed_at = NOW(),
+                         updated_at = NOW()
+                     WHERE id = ?
+                       AND batch_id = ?
+                       AND status = 'processing'`,
+                    [
+                        commissionId,
+                        rewardTransactionId,
+                        itemId,
+                        batchId
+                    ]
+                );
+
+                await conn.execute(
+                    `UPDATE affiliate_credit_batch_run_items
+                     SET commission_id = ?,
+                         reward_transaction_id = ?,
+                         status = 'succeeded',
+                         error_code = NULL,
+                         error_message = NULL,
+                         processed_at = NOW(),
+                         updated_at = NOW()
+                     WHERE id = ?
+                       AND run_id = ?
+                       AND status = 'processing'`,
+                    [
+                        commissionId,
+                        rewardTransactionId,
+                        runItemId,
+                        runId
+                    ]
+                );
+
+                await conn.commit();
+                transactionOpen = false;
+
+                results.push({
+                    orderId,
+                    status: "succeeded",
+                    duplicate: Boolean(commissionResult.duplicate),
+                    commissionId,
+                    rewardTransactionId,
+                    creditsAmount: String(item.credits_amount)
+                });
+            }
+
+            // -------------------------------------------------
+            // 5. TỔNG KẾT RUN
+            // -------------------------------------------------
+
+            const [runSummaryRows] = await conn.execute(
+                `SELECT
+                    COUNT(*) AS total_orders,
+
+                    COALESCE(SUM(status = 'succeeded'), 0)
+                        AS success_orders,
+
+                    COALESCE(SUM(status = 'failed'), 0)
+                        AS failed_orders,
+
+                    COALESCE(SUM(status = 'skipped'), 0)
+                        AS skipped_orders,
+
+                    COALESCE(SUM(status = 'pending'), 0)
+                        AS pending_orders,
+
+                    COALESCE(SUM(status = 'processing'), 0)
+                        AS processing_orders,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN status = 'succeeded'
+                                THEN credits_amount
+                                ELSE 0
+                            END
+                        ),
+                        0.00
+                    ) AS processed_credits
+
+                 FROM affiliate_credit_batch_run_items
+                 WHERE run_id = ?`,
+                [runId]
+            );
+
+            const runSummary = runSummaryRows[0];
+
+            const runSuccess = Number(
+                runSummary.success_orders || 0
+            );
+
+            const runFailed = Number(
+                runSummary.failed_orders || 0
+            );
+
+            const runSkipped = Number(
+                runSummary.skipped_orders || 0
+            );
+
+            const runPending = Number(
+                runSummary.pending_orders || 0
+            );
+
+            const runProcessing = Number(
+                runSummary.processing_orders || 0
+            );
+
+            let runStatus = "processing";
+
+            if (runPending === 0 && runProcessing === 0) {
+                if (runFailed || runSkipped) {
+                    runStatus = runSuccess
+                        ? "completed_with_errors"
+                        : "failed";
+                } else {
+                    runStatus = "completed";
+                }
+            }
+
+            await conn.execute(
+                `UPDATE affiliate_credit_batch_runs
+                 SET status = ?,
+                     total_orders = ?,
+                     success_orders = ?,
+                     failed_orders = ?,
+                     skipped_orders = ?,
+                     processed_credits = ?,
+                     completed_at = ?,
+                     updated_at = NOW()
+                 WHERE id = ?
+                   AND batch_id = ?`,
+                [
+                    runStatus,
+                    Number(runSummary.total_orders || 0),
+                    runSuccess,
+                    runFailed,
+                    runSkipped,
+                    String(runSummary.processed_credits || "0.00"),
+                    runStatus === "processing" ? null : new Date(),
+                    runId,
+                    batchId
+                ]
+            );
+
+            // -------------------------------------------------
+            // 6. TỔNG KẾT TOÀN BỘ BATCH
+            // -------------------------------------------------
+
+            const [batchSummaryRows] = await conn.execute(
+                `SELECT
+                    COUNT(*) AS total_orders,
+
+                    COALESCE(SUM(status = 'succeeded'), 0)
+                        AS success_orders,
+
+                    COALESCE(SUM(status = 'failed'), 0)
+                        AS failed_orders,
+
+                    COALESCE(SUM(status = 'skipped'), 0)
+                        AS skipped_orders,
+
+                    COALESCE(SUM(status = 'pending'), 0)
+                        AS pending_orders,
+
+                    COALESCE(SUM(status = 'processing'), 0)
+                        AS processing_orders,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN status = 'succeeded'
+                                THEN credits_amount
+                                ELSE 0
+                            END
+                        ),
+                        0.00
+                    ) AS processed_credits
+
+                 FROM affiliate_credit_batch_items
+                 WHERE batch_id = ?`,
+                [batchId]
+            );
+
+            const summary = batchSummaryRows[0];
+
+            const successOrders = Number(
+                summary.success_orders || 0
+            );
+
+            const failedOrders = Number(
+                summary.failed_orders || 0
+            );
+
+            const skippedOrders = Number(
+                summary.skipped_orders || 0
+            );
+
+            const pendingOrders = Number(
+                summary.pending_orders || 0
+            );
+
+            const processingOrders = Number(
+                summary.processing_orders || 0
+            );
+
+            let finalStatus = "processing";
+
+            if (pendingOrders === 0 && processingOrders === 0) {
+                if (failedOrders || skippedOrders) {
+                    finalStatus = successOrders
+                        ? "completed_with_errors"
+                        : "failed";
+                } else {
+                    finalStatus = "completed";
+                }
+            }
+
+            await conn.execute(
+                `UPDATE affiliate_credit_batches
+                 SET status = ?,
+                     success_orders = ?,
+                     failed_orders = ?,
+                     skipped_orders = ?,
+                     processed_credits = ?,
+                     completed_at = ?,
+                     updated_at = NOW()
+                 WHERE id = ?`,
+                [
+                    finalStatus,
+                    successOrders,
+                    failedOrders,
+                    skippedOrders,
+                    String(summary.processed_credits || "0.00"),
+                    finalStatus === "processing" ? null : new Date(),
+                    batchId
+                ]
+            );
+
+            // -------------------------------------------------
+            // 7. TRẢ KẾT QUẢ
+            // -------------------------------------------------
+
+            return res.json({
+                success: true,
+
+                message: finalStatus === "processing"
+                    ? "CREDIT_BATCH_REMAINS_PROCESSING"
+                    : "CREDIT_BATCH_PROCESSING_FINISHED",
+
+                batch: {
+                    id: batchId,
+                    status: finalStatus,
+                    totalOrders: Number(summary.total_orders || 0),
+                    successOrders,
+                    failedOrders,
+                    skippedOrders,
+                    pendingOrders,
+                    processingOrders,
+                    processedCredits: String(
+                        summary.processed_credits || "0.00"
+                    )
+                },
+
+                run: {
+                    id: runId,
+                    runNo: Number(run.run_no || 1),
+                    status: runStatus,
+                    totalOrders: Number(
+                        runSummary.total_orders || 0
+                    ),
+                    successOrders: runSuccess,
+                    failedOrders: runFailed,
+                    skippedOrders: runSkipped,
+                    pendingOrders: runPending,
+                    processingOrders: runProcessing,
+                    processedCredits: String(
+                        runSummary.processed_credits || "0.00"
+                    )
+                },
+
+                results
+            });
+
+        } catch (error) {
+            if (transactionOpen) {
+                try {
+                    await conn.rollback();
+                } catch (_) {}
+            }
+
+            return sendError(res, error);
+
+        } finally {
+            if (lockAcquired && lockName) {
+                try {
+                    await conn.execute(
+                        `SELECT RELEASE_LOCK(?)`,
+                        [lockName]
+                    );
+                } catch (_) {}
+            }
+
+            conn.release();
+        }
+    }
+);
+
+
+router.get(
+    "/credits/batches/:id/runs",
+    requireContributorPermission("affiliate.view"),
+    async (req, res) => {
+        try {
+            const batchId = positiveId(
+                req.params.id,
+                "INVALID_CREDIT_BATCH_ID"
+            );
+
+            const pageInfo = pagination(req.query);
+
+            const [batchRows] = await db.execute(
+                `SELECT id, batch_code
+                 FROM affiliate_credit_batches
+                 WHERE id = ?
+                 LIMIT 1`,
+                [batchId]
+            );
+
+            if (!batchRows.length) {
+                throw new Error("CREDIT_BATCH_NOT_FOUND");
+            }
+
+            const [countRows] = await db.execute(
+                `SELECT COUNT(*) AS total
+                 FROM affiliate_credit_batch_runs
+                 WHERE batch_id = ?`,
+                [batchId]
+            );
+
+            const total = Number(countRows[0]?.total || 0);
+            const totalPages = Math.max(
+                1,
+                Math.ceil(total / pageInfo.limit)
+            );
+
+            const [runs] = await db.execute(
+                `SELECT
+                    id,
+                    batch_id,
+                    run_no,
+                    status,
+                    triggered_by,
+                    total_orders,
+                    success_orders,
+                    failed_orders,
+                    skipped_orders,
+                    total_credits,
+                    processed_credits,
+                    started_at,
+                    completed_at,
+                    error_message,
+                    created_at,
+                    updated_at
+                 FROM affiliate_credit_batch_runs
+                 WHERE batch_id = ?
+                 ORDER BY run_no DESC
+                 LIMIT ?
+                 OFFSET ?`,
+                [
+                    batchId,
+                    pageInfo.limit,
+                    pageInfo.offset
+                ]
+            );
+
+            return res.json({
+                success: true,
+                batch: {
+                    id: batchId,
+                    batchCode: batchRows[0].batch_code
+                },
+                pagination: {
+                    page: pageInfo.page,
+                    limit: pageInfo.limit,
+                    total,
+                    totalPages
+                },
+                runs: runs.map((run) => ({
+                    id: String(run.id),
+                    runNo: Number(run.run_no),
+                    status: run.status,
+                    triggeredBy: run.triggered_by,
+                    totalOrders: Number(run.total_orders || 0),
+                    successOrders: Number(run.success_orders || 0),
+                    failedOrders: Number(run.failed_orders || 0),
+                    skippedOrders: Number(run.skipped_orders || 0),
+                    totalCredits: String(run.total_credits || "0.00"),
+                    processedCredits: String(
+                        run.processed_credits || "0.00"
+                    ),
+                    startedAt: run.started_at,
+                    completedAt: run.completed_at,
+                    errorMessage: run.error_message,
+                    createdAt: run.created_at
+                }))
+            });
+
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+
+router.get(
+    "/credits/batches/:id/runs/:runId",
+    requireContributorPermission("affiliate.view"),
+    async (req, res) => {
+        try {
+            const batchId = positiveId(
+                req.params.id,
+                "INVALID_CREDIT_BATCH_ID"
+            );
+
+            const runId = positiveId(
+                req.params.runId,
+                "INVALID_CREDIT_BATCH_ID"
+            );
+
+            const pageInfo = pagination(req.query);
+
+            const [runRows] = await db.execute(
+                `SELECT
+                    r.*,
+                    b.batch_code
+                 FROM affiliate_credit_batch_runs r
+                 INNER JOIN affiliate_credit_batches b
+                    ON b.id = r.batch_id
+                 WHERE r.id = ?
+                   AND r.batch_id = ?
+                 LIMIT 1`,
+                [runId, batchId]
+            );
+
+            if (!runRows.length) {
+                throw new Error("CREDIT_BATCH_RUN_NOT_FOUND");
+            }
+
+            const run = runRows[0];
+
+            const [countRows] = await db.execute(
+                `SELECT COUNT(*) AS total
+                 FROM affiliate_credit_batch_run_items
+                 WHERE run_id = ?`,
+                [runId]
+            );
+
+            const total = Number(countRows[0]?.total || 0);
+
+            const totalPages = Math.max(
+                1,
+                Math.ceil(total / pageInfo.limit)
+            );
+
+            const [items] = await db.execute(
+                `SELECT
+                    ri.id,
+                    ri.run_id,
+                    ri.batch_item_id,
+                    ri.order_id,
+                    ri.user_id,
+                    ri.commission_id,
+                    ri.reward_transaction_id,
+                    ri.credits_amount,
+                    ri.status,
+                    ri.error_code,
+                    ri.error_message,
+                    ri.started_at,
+                    ri.processed_at,
+                    ri.metadata,
+                    ri.created_at,
+                    ri.updated_at
+                 FROM affiliate_credit_batch_run_items ri
+                 WHERE ri.run_id = ?
+                 ORDER BY ri.id ASC
+                 LIMIT ?
+                 OFFSET ?`,
+                [
+                    runId,
+                    pageInfo.limit,
+                    pageInfo.offset
+                ]
+            );
+
+            return res.json({
+                success: true,
+
+                batch: {
+                    id: String(batchId),
+                    batchCode: run.batch_code
+                },
+
+                run: {
+                    id: String(run.id),
+                    runNo: Number(run.run_no),
+                    status: run.status,
+                    triggeredBy: run.triggered_by,
+                    totalOrders: Number(run.total_orders || 0),
+                    successOrders: Number(run.success_orders || 0),
+                    failedOrders: Number(run.failed_orders || 0),
+                    skippedOrders: Number(run.skipped_orders || 0),
+                    totalCredits: String(run.total_credits || "0.00"),
+                    processedCredits: String(
+                        run.processed_credits || "0.00"
+                    ),
+                    startedAt: run.started_at,
+                    completedAt: run.completed_at,
+                    metadata: run.metadata,
+                    errorMessage: run.error_message,
+                    createdAt: run.created_at
+                },
+
+                pagination: {
+                    page: pageInfo.page,
+                    limit: pageInfo.limit,
+                    total,
+                    totalPages
+                },
+
+                items: items.map((item) => ({
+                    id: String(item.id),
+                    batchItemId: String(item.batch_item_id),
+                    orderId: String(item.order_id),
+                    userId: item.user_id,
+                    commissionId: item.commission_id
+                        ? String(item.commission_id)
+                        : null,
+                    rewardTransactionId: item.reward_transaction_id
+                        ? String(item.reward_transaction_id)
+                        : null,
+                    creditsAmount: String(item.credits_amount),
+                    status: item.status,
+                    errorCode: item.error_code,
+                    errorMessage: item.error_message,
+                    startedAt: item.started_at,
+                    processedAt: item.processed_at,
+                    metadata: item.metadata,
+                    createdAt: item.created_at
+                }))
+            });
+
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+
+// GET /credits/batches
+// Danh sách các đợt duyệt Credits.
+
+router.get(
+    "/credits/batches",
+    requireContributorPermission("affiliate.view"),
+    async (req, res) => {
+        try {
+            const { page, limit, offset } = pagination(req.query);
+
+            const status = optionalEnum(
+                req.query.status,
+                [
+                    "draft",
+                    "processing",
+                    "completed",
+                    "completed_with_errors",
+                    "failed",
+                    "cancelled"
+                ],
+                "INVALID_CREDIT_BATCH_STATUS"
+            );
+
+            const conditions = [];
+            const params = [];
+
+            if (status) {
+                conditions.push("b.status = ?");
+                params.push(status);
+            }
+
+            const whereSql = conditions.length
+                ? `WHERE ${conditions.join(" AND ")}`
+                : "";
+
+            const [rows] = await db.execute(
+                `SELECT
+                    b.id,
+                    b.batch_code,
+                    b.status,
+                    b.total_users,
+                    b.total_orders,
+                    b.total_credits,
+                    b.success_orders,
+                    b.failed_orders,
+                    b.skipped_orders,
+                    b.processed_credits,
+                    b.created_by,
+                    b.approved_by,
+                    b.approved_at,
+                    b.started_at,
+                    b.completed_at,
+                    b.created_at
+                 FROM affiliate_credit_batches b
+                 ${whereSql}
+                 ORDER BY b.id DESC
+                 LIMIT ? OFFSET ?`,
+                [...params, limit, offset]
+            );
+
+            const [countRows] = await db.execute(
+                `SELECT COUNT(*) AS total
+                 FROM affiliate_credit_batches b
+                 ${whereSql}`,
+                params
+            );
+
+            const total = Number(countRows[0]?.total || 0);
+
+            return res.json({
+                success: true,
+                batches: rows,
+                pagination: {
+                    page,
+                    limit,
+                    total,
+                    totalPages: Math.ceil(total / limit)
+                }
+            });
+        } catch (error) {
+            return sendError(res, error);
+        }
+    }
+);
+
+
+// GET /credits/batches/:id
+// Chi tiết batch và kết quả từng Order.
+
+router.get(
+    "/credits/batches/:id",
+    requireContributorPermission("affiliate.view"),
+    async (req, res) => {
+        try {
+            const batchId = positiveId(
+                req.params.id,
+                "INVALID_CREDIT_BATCH_ID"
+            );
+
+            const [batchRows] = await db.execute(
+                `SELECT *
+                 FROM affiliate_credit_batches
+                 WHERE id = ?
+                 LIMIT 1`,
+                [batchId]
+            );
+
+            if (!batchRows.length) {
+                throw new Error("CREDIT_BATCH_NOT_FOUND");
+            }
+
+            const { page, limit, offset } = pagination(req.query);
+
+            const [items] = await db.execute(
+                `SELECT
+                    i.id,
+                    i.batch_id,
+                    i.order_id,
+                    i.user_id,
+                    i.commission_id,
+                    i.reward_transaction_id,
+                    i.credits_amount,
+                    i.status,
+                    i.error_code,
+                    i.error_message,
+                    i.processed_at,
+                    i.metadata,
+                    i.created_at
+                 FROM affiliate_credit_batch_items i
+                 WHERE i.batch_id = ?
+                 ORDER BY i.id ASC
+                 LIMIT ? OFFSET ?`,
+                [batchId, limit, offset]
+            );
+
+            const [countRows] = await db.execute(
+                `SELECT COUNT(*) AS total
+                 FROM affiliate_credit_batch_items
+                 WHERE batch_id = ?`,
+                [batchId]
+            );
+
+            const total = Number(countRows[0]?.total || 0);
+
+            return res.json({
+                success: true,
+                batch: batchRows[0],
+                items,
+                pagination: {
+                    page,
+                    limit,
+                    total,
+                    totalPages: Math.ceil(total / limit)
+                }
             });
         } catch (error) {
             return sendError(res, error);
