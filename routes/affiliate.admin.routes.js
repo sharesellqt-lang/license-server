@@ -3505,15 +3505,51 @@ router.post(
                 await conn.beginTransaction();
                 transactionOpen = true;
 
-                const [claimRows] = await conn.execute(
-                    `UPDATE affiliate_credit_batch_items
-                     SET status = 'processing',
-                         updated_at = NOW()
-                     WHERE id = ?
-                       AND batch_id = ?
-                       AND status IN ('pending', 'processing')`,
-                    [itemId, batchId]
-                );
+                const [claimCheckRows] = await conn.execute(
+    `SELECT id
+     FROM affiliate_credit_batch_items
+     WHERE id = ?
+       AND batch_id = ?
+       AND status IN ('pending', 'processing')
+     LIMIT 1
+     FOR UPDATE`,
+    [itemId, batchId]
+);
+
+if (!claimCheckRows.length) {
+    await conn.execute(
+        `UPDATE affiliate_credit_batch_run_items
+         SET status = 'skipped',
+             error_code = 'CREDIT_BATCH_ITEM_ALREADY_PROCESSED',
+             error_message = 'Batch Item is no longer available for processing',
+             processed_at = NOW(),
+             updated_at = NOW()
+         WHERE id = ?
+           AND run_id = ?
+           AND status IN ('pending', 'processing')`,
+        [runItemId, runId]
+    );
+
+    await conn.commit();
+    transactionOpen = false;
+
+    results.push({
+        orderId,
+        status: "skipped",
+        errorCode: "CREDIT_BATCH_ITEM_ALREADY_PROCESSED"
+    });
+
+    continue;
+}
+
+await conn.execute(
+    `UPDATE affiliate_credit_batch_items
+     SET status = 'processing',
+         updated_at = NOW()
+     WHERE id = ?
+       AND batch_id = ?`,
+    [itemId, batchId]
+);
 
                 if (!claimRows.affectedRows) {
                     await conn.execute(
