@@ -497,11 +497,14 @@ async function getCommissionOrderContext(
             o.payment_advice_id,
             o.payment_bill_period,
             o.sub_id_1,
+            o.sub_id_3,
+            o.sub_id_4,
             o.click_id,
             o.attribution_status,
 
             c.id AS attributed_click_id,
             c.user_id AS attributed_user_id,
+            c.product_id AS attributed_product_id,
             c.network_id AS attributed_network_id,
             c.click_code AS attributed_click_code,
             c.tracking_sub_id AS attributed_tracking_sub_id
@@ -524,34 +527,38 @@ async function getCommissionOrderContext(
 
     const reasons = [];
 
-    const paymentStatus = String(order.payment_status || "")
-        .trim()
+    const normalize = value =>
+        String(value ?? "").trim();
+
+    const paymentStatus = normalize(order.payment_status)
         .toLowerCase();
 
-    const validity = String(order.validity || "")
-        .trim()
+    const validity = normalize(order.validity)
         .toLowerCase();
 
-    const orderStatus = String(order.order_status || "")
-        .trim()
+    const orderStatus = normalize(order.order_status)
         .toLowerCase();
 
-    const currency = String(order.currency || "")
-        .trim()
+    const currency = normalize(order.currency)
         .toUpperCase();
 
-    const networkCode = String(order.network_code || "")
-        .trim()
+    const networkCode = normalize(order.network_code)
         .toLowerCase();
 
-    const paymentAdviceId = String(order.payment_advice_id || "")
+    const paymentAdviceId = normalize(order.payment_advice_id);
+
+    const orderClickCode = normalize(order.sub_id_1);
+    const clickCode = normalize(order.attributed_click_code);
+    const trackingSubId = normalize(
+        order.attributed_tracking_sub_id
+    );
+
+    const expectedUserId = normalize(order.sub_id_3)
+        .replace(/^u/i, "")
         .trim();
 
-    const orderClickCode = String(order.sub_id_1 || "").trim();
-    const clickCode = String(order.attributed_click_code || "").trim();
-    const trackingSubId = String(
-        order.attributed_tracking_sub_id || ""
-    ).trim();
+    const expectedProductId = normalize(order.sub_id_4)
+        .replace(/^p/i, "");
 
     const terminalStatuses = [
         "cancelled",
@@ -562,34 +569,57 @@ async function getCommissionOrderContext(
         "invalid"
     ];
 
-    // 1. Attribution.
-    if (
-        !order.click_id ||
-        !order.attributed_click_id ||
-        !order.attributed_user_id
-    ) {
-        reasons.push("AFFILIATE_ATTRIBUTION_CLICK_REQUIRED");
-    }
+    // 1. Attribution: sử dụng cùng quy tắc với Order Review.
+    const clickFound = Boolean(
+        order.click_id &&
+        order.attributed_click_id &&
+        order.attributed_user_id
+    );
 
-    if (order.attribution_status !== "verified") {
-        reasons.push("AFFILIATE_ATTRIBUTION_NOT_VERIFIED");
-    }
+    const userMatched = Boolean(
+        clickFound &&
+        /^\d+$/.test(expectedUserId) &&
+        normalize(order.attributed_user_id) === expectedUserId
+    );
 
-    if (
-        !order.attributed_network_id ||
-        String(order.attributed_network_id) !==
+    const productMatched = Boolean(
+        clickFound &&
+        expectedProductId &&
+        normalize(order.attributed_product_id) === expectedProductId
+    );
+
+    const networkMatched = Boolean(
+        clickFound &&
+        String(order.attributed_network_id) ===
             String(order.network_id)
-    ) {
-        reasons.push("AFFILIATE_NETWORK_MISMATCH");
-    }
+    );
 
     const clickCodeMatched = Boolean(
         orderClickCode &&
         (
-            orderClickCode === trackingSubId ||
-            orderClickCode === clickCode
+            orderClickCode === clickCode ||
+            orderClickCode === trackingSubId
         )
     );
+
+    const attributionVerified =
+        clickFound &&
+        userMatched &&
+        productMatched &&
+        networkMatched &&
+        clickCodeMatched;
+
+    if (!clickFound) {
+        reasons.push("AFFILIATE_ATTRIBUTION_CLICK_REQUIRED");
+    }
+
+    if (!attributionVerified) {
+        reasons.push("AFFILIATE_ATTRIBUTION_NOT_VERIFIED");
+    }
+
+    if (!networkMatched) {
+        reasons.push("AFFILIATE_NETWORK_MISMATCH");
+    }
 
     if (!clickCodeMatched) {
         reasons.push("AFFILIATE_SUB_ID_1_MISMATCH");
@@ -629,7 +659,7 @@ async function getCommissionOrderContext(
 
     let settlement = null;
 
-    // 4. Settlement Item thuộc đúng Order.
+    // 4. Settlement và Report Pair.
     if (networkCode !== "lazada" || !paymentAdviceId) {
         reasons.push("AFFILIATE_ORDER_SETTLEMENT_NOT_FOUND");
     } else {
@@ -640,36 +670,45 @@ async function getCommissionOrderContext(
                 s.payment_advice_id,
                 s.currency,
                 s.status,
+                s.source_payment_status,
                 s.raw_data,
+
                 si.id AS settlement_item_id,
                 si.amount AS settlement_item_amount,
                 si.currency AS settlement_item_currency,
                 si.reconciliation_status
+
              FROM affiliate_settlements s
-             JOIN affiliate_settlement_items si
+
+             LEFT JOIN affiliate_settlement_items si
                 ON si.settlement_id = s.id
+               AND si.order_id = ?
+
              WHERE s.network_id = ?
                AND s.payment_advice_id = ?
-               AND si.order_id = ?
-             ORDER BY s.id DESC, si.id DESC
-             LIMIT 2`,
+
+             ORDER BY s.id DESC, si.id DESC`,
             [
+                order.id,
                 order.network_id,
-                paymentAdviceId,
-                order.id
+                paymentAdviceId
             ]
         );
 
-        if (!settlementRows.length) {
+        const settlementCandidates = settlementRows.filter(
+            row => row.settlement_item_id
+        );
+
+        if (!settlementCandidates.length) {
             reasons.push(
                 "AFFILIATE_ORDER_SETTLEMENT_ITEM_NOT_FOUND"
             );
-        } else if (settlementRows.length !== 1) {
+        } else if (settlementCandidates.length !== 1) {
             reasons.push(
                 "AFFILIATE_ORDER_SETTLEMENT_ITEM_AMBIGUOUS"
             );
         } else {
-            const row = settlementRows[0];
+            const row = settlementCandidates[0];
 
             let rawData = {};
 
@@ -682,25 +721,34 @@ async function getCommissionOrderContext(
             }
 
             if (
-                String(row.currency || "")
-                    .trim()
-                    .toUpperCase() !== "VND"
+                normalize(row.currency).toUpperCase() !== "VND"
             ) {
                 reasons.push(
                     "AFFILIATE_ORDER_SETTLEMENT_CURRENCY_INVALID"
                 );
             }
 
-            if (row.reconciliation_status !== "matched") {
+            if (
+                normalize(row.source_payment_status).toLowerCase() !==
+                "paid"
+            ) {
+                reasons.push(
+                    "AFFILIATE_SETTLEMENT_PAYMENT_NOT_PAID"
+                );
+            }
+
+            if (
+                normalize(row.reconciliation_status).toLowerCase() !==
+                "matched"
+            ) {
                 reasons.push(
                     "AFFILIATE_ORDER_SETTLEMENT_ITEM_NOT_MATCHED"
                 );
             }
 
             if (
-                String(row.settlement_item_currency || "")
-                    .trim()
-                    .toUpperCase() !== "VND"
+                normalize(row.settlement_item_currency).toUpperCase() !==
+                "VND"
             ) {
                 reasons.push(
                     "AFFILIATE_ORDER_SETTLEMENT_ITEM_CURRENCY_INVALID"
@@ -727,10 +775,156 @@ async function getCommissionOrderContext(
                 );
             }
 
-            if (rawData.reportPairMatched !== true) {
+            // 5. Kiểm tra đúng cặp Import ID đã đối soát.
+            const billImportId = rawData.paymentBillImportId;
+            const adviceImportId = rawData.paymentAdviceImportId;
+
+            const reportMetadataValid = Boolean(
+                rawData.reconciliationType === "report_level" &&
+                rawData.reportPairMatched === true &&
+                billImportId &&
+                adviceImportId &&
+                String(billImportId) !== String(adviceImportId) &&
+                Number(rawData.paymentBillRows) > 0
+            );
+
+            if (!reportMetadataValid) {
                 reasons.push(
                     "AFFILIATE_SETTLEMENT_REPORT_PAIR_NOT_MATCHED"
                 );
+            } else {
+                const [reportRows] = await db.execute(
+                    `SELECT
+                        id,
+                        import_id,
+                        report_type,
+                        payment_advice_id,
+                        currency,
+                        approved_commission,
+                        payment_bill_period,
+                        payment_status,
+                        final_amount,
+                        payment_period,
+                        reconciliation_status
+
+                     FROM affiliate_settlement_import_rows
+
+                     WHERE (
+                        (import_id = ? AND report_type = 'payment_bill')
+                        OR
+                        (import_id = ? AND report_type = 'payment_advice')
+                     )
+                       AND payment_advice_id = ?
+
+                     ORDER BY report_type, id`,
+                    [
+                        billImportId,
+                        adviceImportId,
+                        paymentAdviceId
+                    ]
+                );
+
+                const billRows = reportRows.filter(
+                    item => item.report_type === "payment_bill"
+                );
+
+                const adviceRows = reportRows.filter(
+                    item => item.report_type === "payment_advice"
+                );
+
+                const billMatched = Boolean(
+                    billRows.length === Number(rawData.paymentBillRows) &&
+                    billRows.length > 0 &&
+                    billRows.every(item =>
+                        normalize(item.reconciliation_status).toLowerCase() ===
+                        "matched"
+                    )
+                );
+
+                const adviceMatched = Boolean(
+                    adviceRows.length === 1 &&
+                    normalize(adviceRows[0].reconciliation_status)
+                        .toLowerCase() === "matched"
+                );
+
+                if (!billMatched || !adviceMatched) {
+                    reasons.push(
+                        "AFFILIATE_SETTLEMENT_REPORT_PAIR_NOT_MATCHED"
+                    );
+                } else {
+                    try {
+                        const billAmountMinor = billRows.reduce(
+                            (sum, item) =>
+                                sum + parseDecimalMinor(
+                                    item.approved_commission,
+                                    "INVALID_PAYMENT_BILL_AMOUNT"
+                                ),
+                            0
+                        );
+
+                        const adviceAmountMinor = parseDecimalMinor(
+                            adviceRows[0].final_amount,
+                            "INVALID_PAYMENT_ADVICE_AMOUNT"
+                        );
+
+                        const metadataBillAmountMinor =
+                            parseDecimalMinor(
+                                rawData.billAmount,
+                                "INVALID_PAYMENT_BILL_METADATA_AMOUNT"
+                            );
+
+                        const metadataAdviceAmountMinor =
+                            parseDecimalMinor(
+                                rawData.adviceFinalAmount,
+                                "INVALID_PAYMENT_ADVICE_METADATA_AMOUNT"
+                            );
+
+                        if (
+                            billAmountMinor !== metadataBillAmountMinor ||
+                            adviceAmountMinor !== metadataAdviceAmountMinor ||
+                            billAmountMinor !== adviceAmountMinor
+                        ) {
+                            reasons.push(
+                                "AFFILIATE_SETTLEMENT_REPORT_AMOUNT_MISMATCH"
+                            );
+                        }
+                    } catch {
+                        reasons.push(
+                            "AFFILIATE_SETTLEMENT_REPORT_AMOUNT_INVALID"
+                        );
+                    }
+
+                    const billPeriod = normalize(
+                        billRows[0]?.payment_bill_period
+                    ).toLowerCase().replace(/[\s~\-]/g, "");
+
+                    const advicePeriod = normalize(
+                        adviceRows[0]?.payment_period
+                    ).toLowerCase().replace(/[\s~\-]/g, "");
+
+                    if (
+                        !billPeriod ||
+                        !advicePeriod ||
+                        billPeriod !== advicePeriod
+                    ) {
+                        reasons.push(
+                            "AFFILIATE_SETTLEMENT_REPORT_PERIOD_MISMATCH"
+                        );
+                    }
+
+                    if (
+                        !billRows.every(item =>
+                            normalize(item.currency).toUpperCase() === "VND" &&
+                            normalize(item.payment_status).toLowerCase() === "paid"
+                        ) ||
+                        normalize(adviceRows[0].currency).toUpperCase() !== "VND" ||
+                        normalize(adviceRows[0].payment_status).toLowerCase() !== "paid"
+                    ) {
+                        reasons.push(
+                            "AFFILIATE_SETTLEMENT_REPORT_STATUS_INVALID"
+                        );
+                    }
+                }
             }
 
             settlement = {
@@ -740,9 +934,7 @@ async function getCommissionOrderContext(
                 actualPaymentConfirmed: false
             };
 
-            // 5. Kiểm tra xác nhận thanh toán của Order.
-            // Không lọc settlement_id ở SQL để phát hiện
-            // xác nhận trùng hoặc xác nhận gắn nhầm Settlement.
+            // 6. Kiểm tra xác nhận thanh toán của Order.
             const [confirmationRows] = await db.execute(
                 `SELECT
                     id,
@@ -780,9 +972,8 @@ async function getCommissionOrderContext(
                         String(order.id) &&
                     String(confirmation.settlement_id) ===
                         String(row.id) &&
-                    String(confirmation.payment_status || "")
-                        .trim()
-                        .toLowerCase() === "paid" &&
+                    normalize(confirmation.payment_status).toLowerCase() ===
+                        "paid" &&
                     confirmation.confirmed_by &&
                     confirmation.confirmed_at
                 );
@@ -798,8 +989,7 @@ async function getCommissionOrderContext(
                         id: confirmation.id,
                         confirmedBy: confirmation.confirmed_by,
                         confirmedAt: confirmation.confirmed_at,
-                        proofReference:
-                            confirmation.proof_reference
+                        proofReference: confirmation.proof_reference
                     };
                 }
             }
@@ -811,7 +1001,7 @@ async function getCommissionOrderContext(
         settlement,
         eligibility: {
             eligible: reasons.length === 0,
-            reasons
+            reasons: [...new Set(reasons)]
         }
     };
 }
