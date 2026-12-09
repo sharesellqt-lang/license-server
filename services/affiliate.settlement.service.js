@@ -971,31 +971,34 @@ async function reconcileSettlementImports(options = {}) {
                     errors.push("PAYMENT_ADVICE_AMOUNT_MISSING");
                 }
 
-                if (grossAmount !== null && netAmount !== null) {
+                // Payment Bill: kiểm tra Gross độc lập.
+                if (grossAmount !== null) {
                     try {
-                        grossMinor = BigInt(
-                            decimalToMinorUnits(grossAmount)
-                        );
+                        grossMinor = decimalToMinorUnits(grossAmount);
 
-                        netMinor = BigInt(
-                            decimalToMinorUnits(netAmount)
-                        );
-
-                        const adjustmentMinor = grossMinor - netMinor;
-
-                        if (grossMinor < 0n || netMinor < 0n) {
-                            errors.push("SETTLEMENT_AMOUNT_INVALID");
-                        } else if (adjustmentMinor < 0n) {
-                            errors.push("SETTLEMENT_NET_AMOUNT_EXCEEDS_GROSS");
-                        } else {
-                            grossNetAdjustment = formatMinorUnits(
-                                adjustmentMinor
-                            );
+                        if (grossMinor === null || grossMinor < 0n) {
+                            errors.push("PAYMENT_BILL_AMOUNT_INVALID");
                         }
                     } catch (error) {
-                        errors.push("SETTLEMENT_AMOUNT_INVALID");
+                        errors.push("PAYMENT_BILL_AMOUNT_INVALID");
                     }
                 }
+
+                // Payment Advice: kiểm tra Net độc lập.
+                if (netAmount !== null) {
+                    try {
+                        netMinor = decimalToMinorUnits(netAmount);
+
+                        if (netMinor === null || netMinor < 0n) {
+                            errors.push("PAYMENT_ADVICE_AMOUNT_INVALID");
+                        }
+                    } catch (error) {
+                        errors.push("PAYMENT_ADVICE_AMOUNT_INVALID");
+                    }
+                }
+
+                // Không đối chiếu Gross với Net.
+                grossNetAdjustment = null;
 
                 // So sánh kỳ báo cáo.
                 if (
@@ -1160,7 +1163,7 @@ async function reconcileSettlementImports(options = {}) {
                         // Không dùng khoản này làm tiền cấp Credits.
                         grossNetAdjustment,
 
-                        amountComparisonRule: "gross_to_net",
+                        amountComparisonRule: "independent_validation",
                         reportPairMatched,
                         errors
                     });
