@@ -4354,13 +4354,27 @@ async function getOrderPaymentReview(options = {}) {
             orderId: row.order_id,
             networkCode: row.network_code,
             userId: userMatched ? Number(row.user_id) : null,
+
             externalCheckoutId: row.external_checkout_id,
             externalSubOrderId: row.external_sub_order_id,
             productName: row.product_name,
+
             paymentAdviceId: row.payment_advice_id,
             paymentStatus: row.payment_status,
-            currency: row.currency,
+
             payout: row.payout,
+            currency: row.currency,
+
+            orderValidity: row.validity,
+
+            attributionStatus:
+                clickFound &&
+                userMatched &&
+                productMatched &&
+                networkMatched
+                    ? "verified"
+                    : "invalid",
+
             settlementId: row.settlement_id,
             settlementStatus: row.settlement_status,
 
