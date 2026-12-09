@@ -1010,15 +1010,7 @@ async function reconcileSettlementImports(options = {}) {
                     errors.push("SETTLEMENT_PERIOD_MISMATCH");
                 }
 
-                // So sánh trạng thái nguồn.
-                if (
-                    billData.paymentStatus &&
-                    adviceData.paymentStatus &&
-                    normalizeCompareValue(billData.paymentStatus) !==
-                    normalizeCompareValue(adviceData.paymentStatus)
-                ) {
-                    errors.push("SETTLEMENT_PAYMENT_STATUS_MISMATCH");
-                }
+               
             }
 
             // Không yêu cầu Gross = Net.
