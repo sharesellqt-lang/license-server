@@ -5038,117 +5038,113 @@ async function getOrderPaymentReview(options = {}) {
             reasons.push("ORDER_NOT_VALID");
         }
 
+
         // 3. Xác minh đúng Settlement và đúng Report Pair.
         const expectedBillImportId = rawData.paymentBillImportId;
         const expectedAdviceImportId = rawData.paymentAdviceImportId;
-if (!reportPairMatched) {
-    console.error(
-        "[AFFILIATE_REPORT_PAIR_MISMATCH]",
-        {
-            orderId: row.order_id,
-            paymentAdviceId: row.payment_advice_id,
-            checks: reportPairChecks,
-            rawData: {
-                paymentBillImportId: rawData.paymentBillImportId,
-                paymentAdviceImportId: rawData.paymentAdviceImportId,
-                paymentBillRows: rawData.paymentBillRows,
-                billAmount: rawData.billAmount,
-                adviceFinalAmount: rawData.adviceFinalAmount,
-                reportPairMatched: rawData.reportPairMatched
-            },
-            actual: {
-                billRowCount: row.bill_row_count,
-                billMatchedCount: row.bill_matched_count,
-                adviceRowCount: row.advice_row_count,
-                adviceMatchedCount: row.advice_matched_count,
-                billAmount: row.bill_amount,
-                finalAmount: row.final_amount,
-                billPeriod: row.bill_period,
-                paymentPeriod: row.payment_period
-            }
+
+        const reportPairChecks = {
+            settlementExists: Boolean(row.settlement_id),
+
+            reconciliationTypeValid:
+                rawData.reconciliationType === "report_level",
+
+            sourceReportPairMatched:
+                rawData.reportPairMatched === true,
+
+            billImportIdExists: Boolean(expectedBillImportId),
+
+            adviceImportIdExists: Boolean(expectedAdviceImportId),
+
+            importIdsDistinct: Boolean(
+                expectedBillImportId &&
+                expectedAdviceImportId &&
+                String(expectedBillImportId) !== String(expectedAdviceImportId)
+            ),
+
+            billRowsValid:
+                Number(rawData.paymentBillRows) > 0 &&
+                Number(row.bill_row_count) === Number(rawData.paymentBillRows),
+
+            adviceRowsValid:
+                Number(row.advice_row_count) === 1,
+
+            billRowsMatched:
+                Number(row.bill_matched_count) === Number(row.bill_row_count),
+
+            adviceRowMatched:
+                Number(row.advice_matched_count) === 1,
+
+            billAmountValid: false,
+            adviceAmountValid: false,
+            periodsMatched: false
+        };
+
+        try {
+            reportPairChecks.billAmountValid =
+                row.bill_amount !== null &&
+                row.bill_amount !== undefined &&
+                rawData.billAmount !== null &&
+                rawData.billAmount !== undefined &&
+                decimalToMinorUnits(row.bill_amount) ===
+                    decimalToMinorUnits(rawData.billAmount);
+        } catch (error) {
+            reportPairChecks.billAmountValid = false;
         }
-    );
-}
-        
-const reportPairChecks = {
-    settlementExists: Boolean(row.settlement_id),
 
-    reconciliationTypeValid:
-        rawData.reconciliationType === "report_level",
+        try {
+            reportPairChecks.adviceAmountValid =
+                row.final_amount !== null &&
+                row.final_amount !== undefined &&
+                rawData.adviceFinalAmount !== null &&
+                rawData.adviceFinalAmount !== undefined &&
+                decimalToMinorUnits(row.final_amount) ===
+                    decimalToMinorUnits(rawData.adviceFinalAmount);
+        } catch (error) {
+            reportPairChecks.adviceAmountValid = false;
+        }
 
-    sourceReportPairMatched:
-        rawData.reportPairMatched === true,
+        reportPairChecks.periodsMatched = Boolean(
+            normalizePeriod(row.bill_period) &&
+            normalizePeriod(row.payment_period) &&
+            normalizePeriod(row.bill_period) ===
+                normalizePeriod(row.payment_period)
+        );
 
-    billImportIdExists: Boolean(expectedBillImportId),
-
-    adviceImportIdExists: Boolean(expectedAdviceImportId),
-
-    importIdsDistinct: Boolean(
-        expectedBillImportId &&
-        expectedAdviceImportId &&
-        String(expectedBillImportId) !== String(expectedAdviceImportId)
-    ),
-
-    billRowsValid:
-        Number(rawData.paymentBillRows) > 0 &&
-        Number(row.bill_row_count) === Number(rawData.paymentBillRows),
-
-    adviceRowsValid:
-        Number(row.advice_row_count) === 1,
-
-    billRowsMatched:
-        Number(row.bill_matched_count) === Number(row.bill_row_count),
-
-    adviceRowMatched:
-        Number(row.advice_matched_count) === 1,
-
-    billAmountValid: false,
-    adviceAmountValid: false,
-    periodsMatched: false
-};
-
-try {
-    reportPairChecks.billAmountValid =
-        row.bill_amount !== null &&
-        row.bill_amount !== undefined &&
-        rawData.billAmount !== null &&
-        rawData.billAmount !== undefined &&
-        decimalToMinorUnits(row.bill_amount) ===
-            decimalToMinorUnits(rawData.billAmount);
-} catch (error) {
-    reportPairChecks.billAmountValid = false;
-}
-
-try {
-    reportPairChecks.adviceAmountValid =
-        row.final_amount !== null &&
-        row.final_amount !== undefined &&
-        rawData.adviceFinalAmount !== null &&
-        rawData.adviceFinalAmount !== undefined &&
-        decimalToMinorUnits(row.final_amount) ===
-            decimalToMinorUnits(rawData.adviceFinalAmount);
-} catch (error) {
-    reportPairChecks.adviceAmountValid = false;
-}
-
-reportPairChecks.periodsMatched = Boolean(
-    normalizePeriod(row.bill_period) &&
-    normalizePeriod(row.payment_period) &&
-    normalizePeriod(row.bill_period) ===
-        normalizePeriod(row.payment_period)
-);
-
-const reportPairMatched = Object.values(reportPairChecks)
-    .every(Boolean);
-
-if (!reportPairMatched) {
-    reasons.push("PAYMENT_REPORT_PAIR_NOT_MATCHED");
-}
-
+        const reportPairMatched = Object.values(reportPairChecks)
+            .every(Boolean);
 
         if (!reportPairMatched) {
+            console.error(
+                "[AFFILIATE_REPORT_PAIR_MISMATCH]",
+                {
+                    orderId: row.order_id,
+                    paymentAdviceId: row.payment_advice_id,
+                    checks: reportPairChecks,
+                    rawData: {
+                        paymentBillImportId: rawData.paymentBillImportId,
+                        paymentAdviceImportId: rawData.paymentAdviceImportId,
+                        paymentBillRows: rawData.paymentBillRows,
+                        billAmount: rawData.billAmount,
+                        adviceFinalAmount: rawData.adviceFinalAmount,
+                        reportPairMatched: rawData.reportPairMatched
+                    },
+                    actual: {
+                        billRowCount: row.bill_row_count,
+                        billMatchedCount: row.bill_matched_count,
+                        adviceRowCount: row.advice_row_count,
+                        adviceMatchedCount: row.advice_matched_count,
+                        billAmount: row.bill_amount,
+                        finalAmount: row.final_amount,
+                        billPeriod: row.bill_period,
+                        paymentPeriod: row.payment_period
+                    }
+                }
+            );
+
             reasons.push("PAYMENT_REPORT_PAIR_NOT_MATCHED");
         }
+
 
         // 4. Kiểm tra Settlement Item chính xác của Order.
         const settlementItemMatched = Boolean(
