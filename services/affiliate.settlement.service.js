@@ -1394,8 +1394,10 @@ async function reconcileSettlementOrders(options = {}) {
 
         const networkCode = normalizeText(options.networkCode);
 
-        // 1. Đánh dấu Settlement Item cũ không còn khớp Order.
-        // Không xóa commission_id và không sửa Settlement đã xác nhận/từ chối.
+        // =====================================================
+        // 1. ĐÁNH DẤU ITEM CŨ KHÔNG CÒN KHỚP ORDER
+        // =====================================================
+
         const staleConditions = [
             "s.status NOT IN ('confirmed', 'rejected')",
             "si.order_id IS NOT NULL",
@@ -1420,24 +1422,52 @@ async function reconcileSettlementOrders(options = {}) {
             staleParams.push(networkCode.toLowerCase());
         }
 
+        // Chỉ đánh dấu conflict đối với Item chưa được chốt.
+        // Item đã xác nhận hoặc có Commission được bảo toàn.
         const [staleResult] = await conn.execute(
             `UPDATE affiliate_settlement_items si
+
              INNER JOIN affiliate_settlements s
                 ON s.id = si.settlement_id
+
              INNER JOIN affiliate_networks n
                 ON n.id = s.network_id
+
              LEFT JOIN affiliate_orders o
                 ON o.id = si.order_id
+
              SET si.reconciliation_status = 'conflict',
-                 si.reconciliation_note = 'ORDER_PAYMENT_ADVICE_LINK_CHANGED_OR_MISSING',
+                 si.reconciliation_note =
+                    'ORDER_PAYMENT_ADVICE_LINK_CHANGED_OR_MISSING',
                  si.updated_at = NOW()
-             WHERE ${staleConditions.join(" AND ")}`,
+
+             WHERE ${staleConditions.join(" AND ")}
+
+               AND si.commission_id IS NULL
+
+               AND NOT EXISTS (
+                    SELECT 1
+                    FROM affiliate_order_payment_confirmations pc
+                    WHERE pc.order_id = si.order_id
+                      AND pc.status = 'confirmed'
+               )
+
+               AND NOT EXISTS (
+                    SELECT 1
+                    FROM affiliate_commissions c
+                    WHERE c.order_id = si.order_id
+                      AND c.status = 'confirmed'
+                      AND c.reward_transaction_id IS NOT NULL
+               )`,
             staleParams
         );
 
         const staleCount = Number(staleResult.affectedRows || 0);
 
-        // 2. Tìm Order có Payment Advice ID khớp Settlement.
+        // =====================================================
+        // 2. TÌM ORDER CÓ PAYMENT ADVICE ID KHỚP SETTLEMENT
+        // =====================================================
+
         const conditions = [
             "s.status NOT IN ('confirmed', 'rejected')",
             "o.payment_advice_id IS NOT NULL",
@@ -1519,6 +1549,10 @@ async function reconcileSettlementOrders(options = {}) {
 
         let createdCount = 0;
         let updatedCount = 0;
+        let protectedCount = 0;
+        let changedAfterConfirmationCount = 0;
+        let staleProtectedCount = 0;
+
         let matchedCount = 0;
         let pendingCount = 0;
         let conflictCount = 0;
@@ -1528,7 +1562,10 @@ async function reconcileSettlementOrders(options = {}) {
         let clickAmbiguousCount = 0;
         let clickConflictCount = 0;
 
-        // 3. Xác minh Click Code và User Attribution cho từng Order.
+        // =====================================================
+        // 3. XÁC MINH CLICK CODE VÀ USER ATTRIBUTION
+        // =====================================================
+
         for (const row of rows) {
             const clickCode = String(row.sub_id_1 || "").trim();
 
@@ -1550,7 +1587,7 @@ async function reconcileSettlementOrders(options = {}) {
                         user_id,
                         network_id
                      FROM affiliate_clicks
-                                          WHERE network_id = ?
+                     WHERE network_id = ?
                        AND (
                             BINARY tracking_sub_id = BINARY ?
                             OR BINARY click_code = BINARY ?
@@ -1574,7 +1611,6 @@ async function reconcileSettlementOrders(options = {}) {
                 } else {
                     const click = clickRows[0];
 
-                    // Không ghi đè click_id đang liên kết với Click khác.
                     if (
                         row.click_id !== null &&
                         Number(row.click_id) !== Number(click.id)
@@ -1598,8 +1634,6 @@ async function reconcileSettlementOrders(options = {}) {
                         row.click_network_id = click.network_id;
                         row.click_match_status = "matched";
 
-                        // Chỉ bổ sung click_id khi Order chưa có liên kết.
-                        // Không tự đánh dấu Attribution là verified.
                         if (row.click_id === null) {
                             const [linkResult] = await conn.execute(
                                 `UPDATE affiliate_orders
@@ -1616,11 +1650,12 @@ async function reconcileSettlementOrders(options = {}) {
                                 ]
                             );
 
-                            if (Number(linkResult.affectedRows || 0) === 1) {
+                            if (
+                                Number(linkResult.affectedRows || 0) === 1
+                            ) {
                                 row.click_id = click.id;
                                 row.attribution_status = "matched";
                             } else {
-                                // Không giả định liên kết đã được cập nhật.
                                 row.click_match_status = "click_id_conflict";
                                 row.resolved_click_id = null;
                                 row.click_user_id = null;
@@ -1635,7 +1670,10 @@ async function reconcileSettlementOrders(options = {}) {
                 }
             }
 
-            // 4. Đánh giá toàn bộ điều kiện của Order.
+            // =================================================
+            // 4. ĐÁNH GIÁ ORDER
+            // =================================================
+
             const settlement = {
                 payment_advice_id: row.settlement_payment_advice_id,
                 currency: row.settlement_currency
@@ -1648,7 +1686,10 @@ async function reconcileSettlementOrders(options = {}) {
 
             const state = buildOrderSettlementState(order, settlement);
 
-            // 5. Lưu bằng chứng đối soát vào Settlement Item.
+            // =================================================
+            // 5. TẠO SOURCE DATA
+            // =================================================
+
             const sourceData = {
                 settlementId: row.settlement_id,
                 orderId: row.order_id,
@@ -1687,8 +1728,7 @@ async function reconcileSettlementOrders(options = {}) {
 
                 attributedUserId: row.click_user_id || null,
 
-                // Chỉ lưu để đối chiếu dữ liệu nguồn.
-                // Không sử dụng sub_id_3 làm bằng chứng User Attribution.
+                // Không sử dụng sub_id_3 làm bằng chứng Attribution.
                 reportedUserId: row.sub_id_3 || null,
 
                 attributionStatus: row.attribution_status,
@@ -1699,19 +1739,37 @@ async function reconcileSettlementOrders(options = {}) {
                 JSON.stringify(sourceData)
             );
 
-            const rawData = JSON.stringify({
-                source: "affiliate_orders",
-                sourceData,
-                reconciliation: state,
-                actualPaymentConfirmed: false,
-                affiliateCreditsIssued: false
-            });
+            // =================================================
+            // 6. KHÓA VÀ KIỂM TRA SETTLEMENT ITEM HIỆN TẠI
+            // =================================================
 
             const [existingItems] = await conn.execute(
-                `SELECT id
-                 FROM affiliate_settlement_items
-                 WHERE settlement_id = ?
-                   AND order_id = ?
+                `SELECT
+                    si.id,
+                    si.commission_id,
+                    si.raw_data,
+                    si.reconciliation_status,
+
+                    EXISTS (
+                        SELECT 1
+                        FROM affiliate_order_payment_confirmations pc
+                        WHERE pc.order_id = si.order_id
+                          AND pc.status = 'confirmed'
+                    ) AS has_payment_confirmation,
+
+                    EXISTS (
+                        SELECT 1
+                        FROM affiliate_commissions c
+                        WHERE c.order_id = si.order_id
+                          AND c.status = 'confirmed'
+                          AND c.reward_transaction_id IS NOT NULL
+                    ) AS has_reward_transaction
+
+                 FROM affiliate_settlement_items si
+
+                 WHERE si.settlement_id = ?
+                   AND si.order_id = ?
+
                  LIMIT 1
                  FOR UPDATE`,
                 [
@@ -1720,7 +1778,69 @@ async function reconcileSettlementOrders(options = {}) {
                 ]
             );
 
+            // =================================================
+            // 7. ITEM ĐÃ TỒN TẠI
+            // =================================================
+
             if (existingItems.length) {
+                const existing = existingItems[0];
+
+                const hasConfirmation =
+                    Number(existing.has_payment_confirmation) === 1;
+
+                const hasCommission =
+                    existing.commission_id !== null;
+
+                const hasReward =
+                    Number(existing.has_reward_transaction) === 1;
+
+                const isProtected =
+                    hasConfirmation ||
+                    hasCommission ||
+                    hasReward;
+
+                if (isProtected) {
+                    protectedCount++;
+
+                    // Kiểm tra nguồn có thay đổi sau khi đã chốt không.
+                    if (
+                        String(existing.raw_data || "") &&
+                        (() => {
+                            try {
+                                const previous = JSON.parse(
+                                    existing.raw_data
+                                );
+
+                                const previousSourceHash = sha256(
+                                    JSON.stringify(
+                                        previous.sourceData || {}
+                                    )
+                                );
+
+                                return previousSourceHash !== sourceRecordHash;
+                            } catch {
+                                return true;
+                            }
+                        })()
+                    ) {
+                        changedAfterConfirmationCount++;
+                    }
+
+                    // Không ghi đè Item đã được chốt.
+                    // Chỉ giữ nguyên dữ liệu lịch sử.
+                    continue;
+                }
+
+                // Item chưa xác nhận, chưa có Commission:
+                // được phép cập nhật.
+                const rawData = JSON.stringify({
+                    source: "affiliate_orders",
+                    sourceData,
+                    reconciliation: state,
+                    actualPaymentConfirmed: false,
+                    affiliateCreditsIssued: false
+                });
+
                 await conn.execute(
                     `UPDATE affiliate_settlement_items
                      SET external_checkout_id = ?,
@@ -1734,7 +1854,8 @@ async function reconcileSettlementOrders(options = {}) {
                          source_record_hash = ?,
                          raw_data = ?,
                          updated_at = NOW()
-                     WHERE id = ?`,
+                     WHERE id = ?
+                       AND commission_id IS NULL`,
                     [
                         row.external_checkout_id,
                         row.external_sub_order_id,
@@ -1746,12 +1867,24 @@ async function reconcileSettlementOrders(options = {}) {
                         state.note,
                         sourceRecordHash,
                         rawData,
-                        existingItems[0].id
+                        existing.id
                     ]
                 );
 
                 updatedCount++;
             } else {
+                // =================================================
+                // 8. TẠO ITEM MỚI
+                // =================================================
+
+                const rawData = JSON.stringify({
+                    source: "affiliate_orders",
+                    sourceData,
+                    reconciliation: state,
+                    actualPaymentConfirmed: false,
+                    affiliateCreditsIssued: false
+                });
+
                 await conn.execute(
                     `INSERT INTO affiliate_settlement_items (
                         settlement_id,
@@ -1787,6 +1920,10 @@ async function reconcileSettlementOrders(options = {}) {
                 createdCount++;
             }
 
+            // =================================================
+            // 9. THỐNG KÊ KẾT QUẢ ĐỐI SOÁT
+            // =================================================
+
             if (state.status === "matched") {
                 matchedCount++;
             } else if (state.status === "pending") {
@@ -1796,6 +1933,10 @@ async function reconcileSettlementOrders(options = {}) {
             }
         }
 
+        // =====================================================
+        // 10. COMMIT
+        // =====================================================
+
         await conn.commit();
 
         return {
@@ -1804,11 +1945,14 @@ async function reconcileSettlementOrders(options = {}) {
             processedCount: rows.length,
             createdCount,
             updatedCount,
+            protectedCount,
             staleCount,
 
             matchedCount,
             pendingCount,
             conflictCount,
+
+            changedAfterConfirmationCount,
 
             attribution: {
                 matchedCount: clickMatchedCount,
@@ -1827,6 +1971,7 @@ async function reconcileSettlementOrders(options = {}) {
         conn.release();
     }
 }
+
 
 function positiveSettlementId(value) {
     const id = String(value ?? "").trim();
@@ -2392,9 +2537,13 @@ async function getSettlements(options = {}) {
 }
 
 
+
 async function getSettlementDetail(settlementId) {
     const id = positiveSettlementId(settlementId);
 
+    // =====================================================
+    // 1. SETTLEMENT INFORMATION
+    // =====================================================
 
     const [settlementRows] = await db.execute(
         `SELECT
@@ -2418,14 +2567,23 @@ async function getSettlementDetail(settlementId) {
         throw new Error("AFFILIATE_SETTLEMENT_NOT_FOUND");
     }
 
+    const settlement = settlementRows[0];
+
+    // =====================================================
+    // 2. PAYMENT BILL AND PAYMENT ADVICE REPORTS
+    // =====================================================
+
     const [reportRows] = await db.execute(
         `SELECT
             r.id,
             r.import_id,
-            i.report_type,
+            r.report_type,
+
             i.source_file_name,
             i.source_file_hash,
             i.status AS import_status,
+            i.created_at AS import_created_at,
+
             r.source_row_number,
             r.payment_advice_id,
             r.bill_cycle,
@@ -2443,23 +2601,37 @@ async function getSettlementDetail(settlementId) {
             r.raw_data,
             r.created_at,
             r.updated_at
+
          FROM affiliate_settlement_import_rows r
+
          JOIN affiliate_settlement_imports i
             ON i.id = r.import_id
+
          WHERE r.payment_advice_id = ?
            AND i.network_id = ?
+           AND r.report_type IN (
+                'payment_bill',
+                'payment_advice'
+           )
+
          ORDER BY
             CASE r.report_type
                 WHEN 'payment_bill' THEN 1
                 WHEN 'payment_advice' THEN 2
                 ELSE 3
             END,
-            r.id DESC`,
+            i.created_at DESC,
+            i.id DESC,
+            r.id ASC`,
         [
-            settlementRows[0].payment_advice_id,
-            settlementRows[0].network_id
+            settlement.payment_advice_id,
+            settlement.network_id
         ]
     );
+
+    // =====================================================
+    // 3. SETTLEMENT ITEMS AND ORDER CONFIRMATIONS
+    // =====================================================
 
     const [itemRows] = await db.execute(
         `SELECT
@@ -2478,6 +2650,7 @@ async function getSettlementDetail(settlementId) {
             si.source_record_hash,
             si.created_at,
             si.updated_at,
+
             o.product_name,
             o.order_status,
             o.conversion_time,
@@ -2488,38 +2661,104 @@ async function getSettlementDetail(settlementId) {
             o.payment_bill_period,
             o.validity,
             o.attribution_status,
+            o.sub_id_1,
             o.sub_id_3,
             o.click_id,
-            ac.user_id AS attributed_user_id
+
+            ac.user_id AS attributed_user_id,
+
+            pc.confirmation_id,
+            pc.confirmation_status,
+            pc.proof_reference,
+            pc.confirmation_note,
+            pc.confirmed_by,
+            pc.confirmed_at
+
          FROM affiliate_settlement_items si
+
          LEFT JOIN affiliate_orders o
             ON o.id = si.order_id
+
          LEFT JOIN affiliate_clicks ac
             ON ac.id = o.click_id
+
+         LEFT JOIN (
+            SELECT
+                order_id,
+                COUNT(*) AS confirmation_count,
+                MAX(
+                    CASE
+                        WHEN status = 'confirmed' THEN id
+                        ELSE NULL
+                    END
+                ) AS confirmation_id
+            FROM affiliate_order_payment_confirmations
+            GROUP BY order_id
+         ) pc_rollup
+            ON pc_rollup.order_id = o.id
+
+         LEFT JOIN affiliate_order_payment_confirmations pc
+            ON pc.id = pc_rollup.confirmation_id
+
          WHERE si.settlement_id = ?
+
          ORDER BY si.id DESC`,
         [id]
     );
 
+    // =====================================================
+    // 4. SUMMARY
+    // =====================================================
+
+    const countStatus = status =>
+        itemRows.filter(
+            row => row.reconciliation_status === status
+        ).length;
+
+    const confirmedItems = itemRows.filter(
+        row => row.confirmation_status === "confirmed"
+    ).length;
+
+    const reportSummary = {
+        paymentBill: reportRows.filter(
+            row => row.report_type === "payment_bill"
+        ).length,
+
+        paymentAdvice: reportRows.filter(
+            row => row.report_type === "payment_advice"
+        ).length
+    };
+
     return {
-        settlement: settlementRows[0],
+        settlement,
+
         reports: reportRows,
+
+        reportSummary,
+
         items: itemRows,
+
         summary: {
             reportRows: reportRows.length,
+            paymentBillRows: reportSummary.paymentBill,
+            paymentAdviceRows: reportSummary.paymentAdvice,
+
             totalItems: itemRows.length,
-            matchedItems: itemRows.filter(
-                row => row.reconciliation_status === "matched"
-            ).length,
-            pendingItems: itemRows.filter(
-                row => row.reconciliation_status === "pending"
-            ).length,
-            unmatchedItems: itemRows.filter(
-                row => row.reconciliation_status === "unmatched"
-            ).length,
-            conflictItems: itemRows.filter(
-                row => row.reconciliation_status === "conflict"
-            ).length
+            matchedItems: countStatus("matched"),
+            pendingItems: countStatus("pending"),
+            unmatchedItems: countStatus("unmatched"),
+            conflictItems: countStatus("conflict"),
+
+            confirmedPaymentItems: confirmedItems,
+            unconfirmedPaymentItems:
+                itemRows.length - confirmedItems,
+
+            actualPaymentConfirmed:
+                confirmedItems > 0,
+
+            affiliateCreditsIssued: itemRows.some(
+                row => Boolean(row.commission_id)
+            )
         }
     };
 }
@@ -3172,6 +3411,7 @@ async function rejectSettlement(settlementId, rejectionReason, actorId) {
 }
 
 
+
 async function confirmOrderPayment(orderId, payload = {}, actorId) {
     const conn = await db.getConnection();
 
@@ -3180,17 +3420,10 @@ async function confirmOrderPayment(orderId, payload = {}, actorId) {
 
         const actor = requireSettlementActor(actorId);
 
-        const proofReference = requireSettlementText(
-            payload.proofReference,
-            "PAYMENT_PROOF_REFERENCE_REQUIRED"
-        );
+        // =====================================================
+        // 1. LOCK AND VALIDATE ORDER
+        // =====================================================
 
-        const confirmationNote = requireSettlementText(
-            payload.confirmationNote,
-            "PAYMENT_CONFIRMATION_NOTE_REQUIRED"
-        );
-
-        // Lock Order để ngăn xác nhận đồng thời.
         const [orderRows] = await conn.execute(
             `SELECT
                 o.*,
@@ -3217,16 +3450,18 @@ async function confirmOrderPayment(orderId, payload = {}, actorId) {
             throw new Error("AFFILIATE_ORDER_NOT_FOUND");
         }
 
-        const paymentStatus = String(
-            order.payment_status || ""
-        ).trim().toLowerCase();
-
-        if (paymentStatus !== "paid") {
+        if (
+            String(order.payment_status || "")
+                .trim()
+                .toLowerCase() !== "paid"
+        ) {
             throw new Error("AFFILIATE_ORDER_PAYMENT_NOT_READY");
         }
 
         if (
-            String(order.validity || "").trim().toLowerCase() !== "valid"
+            String(order.validity || "")
+                .trim()
+                .toLowerCase() !== "valid"
         ) {
             throw new Error("AFFILIATE_ORDER_INVALID");
         }
@@ -3242,7 +3477,9 @@ async function confirmOrderPayment(orderId, payload = {}, actorId) {
 
         if (
             terminalStatuses.includes(
-                String(order.order_status || "").trim().toLowerCase()
+                String(order.order_status || "")
+                    .trim()
+                    .toLowerCase()
             ) ||
             order.returned_time
         ) {
@@ -3250,24 +3487,38 @@ async function confirmOrderPayment(orderId, payload = {}, actorId) {
         }
 
         if (
-            String(order.currency || "").trim().toUpperCase() !== "VND"
+            String(order.currency || "")
+                .trim()
+                .toUpperCase() !== "VND"
         ) {
             throw new Error("AFFILIATE_ORDER_CURRENCY_INVALID");
         }
 
-        // Kiểm tra attribution.
+        // =====================================================
+        // 2. VERIFY ATTRIBUTION
+        // =====================================================
+
         if (
             !order.click_id ||
             !order.attributed_click_id ||
             !order.attributed_user_id ||
             order.attribution_status !== "verified" ||
-            String(order.click_network_id) !== String(order.network_id)
+            String(order.click_network_id) !==
+                String(order.network_id)
         ) {
-            throw new Error("AFFILIATE_ORDER_ATTRIBUTION_INVALID");
+            throw new Error(
+                "AFFILIATE_ORDER_ATTRIBUTION_INVALID"
+            );
         }
 
-        const orderSubId = String(order.sub_id_1 || "").trim();
-        const clickCode = String(order.click_code || "").trim();
+        const orderSubId = String(
+            order.sub_id_1 || ""
+        ).trim();
+
+        const clickCode = String(
+            order.click_code || ""
+        ).trim();
+
         const trackingSubId = String(
             order.tracking_sub_id || ""
         ).trim();
@@ -3279,12 +3530,15 @@ async function confirmOrderPayment(orderId, payload = {}, actorId) {
                 orderSubId !== trackingSubId
             )
         ) {
-            throw new Error("AFFILIATE_ORDER_ATTRIBUTION_INVALID");
+            throw new Error(
+                "AFFILIATE_ORDER_ATTRIBUTION_INVALID"
+            );
         }
 
         if (
-            String(order.network_code || "").trim().toLowerCase() !==
-            "lazada"
+            String(order.network_code || "")
+                .trim()
+                .toLowerCase() !== "lazada"
         ) {
             throw new Error("AFFILIATE_NETWORK_NOT_SUPPORTED");
         }
@@ -3294,16 +3548,21 @@ async function confirmOrderPayment(orderId, payload = {}, actorId) {
         ).trim();
 
         if (!adviceId) {
-            throw new Error("AFFILIATE_PAYMENT_ADVICE_REQUIRED");
+            throw new Error(
+                "AFFILIATE_PAYMENT_ADVICE_REQUIRED"
+            );
         }
 
-        // Tìm Settlement đúng Advice ID.
+        // =====================================================
+        // 3. LOCK AND VALIDATE SETTLEMENT
+        // =====================================================
+
         const [settlementRows] = await conn.execute(
             `SELECT *
              FROM affiliate_settlements
              WHERE network_id = ?
                AND payment_advice_id = ?
-               AND status <> 'rejected'
+               AND status NOT IN ('rejected')
              ORDER BY id DESC
              LIMIT 2
              FOR UPDATE`,
@@ -3320,63 +3579,317 @@ async function confirmOrderPayment(orderId, payload = {}, actorId) {
 
         const settlement = settlementRows[0];
 
-        // Kiểm tra báo cáo Bill và Advice mới nhất.
+        if (
+            String(settlement.currency || "")
+                .trim()
+                .toUpperCase() !== "VND"
+        ) {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_CURRENCY_INVALID"
+            );
+        }
+
+        if (
+            String(settlement.source_payment_status || "")
+                .trim()
+                .toUpperCase() !== "PAID"
+        ) {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_SOURCE_PAYMENT_NOT_PAID"
+            );
+        }
+
+        const settlementRawData = parseSettlementRawData(
+            settlement.raw_data
+        );
+
+        if (
+            !settlementRawData ||
+            settlementRawData.reconciliationType !==
+                "report_level" ||
+            settlementRawData.reportPairMatched !== true
+        ) {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_REPORT_PAIR_NOT_MATCHED"
+            );
+        }
+
+        // =====================================================
+        // 4. VERIFY EXACT RECONCILED IMPORTS
+        // =====================================================
+
+        // Không tự chọn một dòng Bill đầu tiên.
+        // Sử dụng chính xác hai import ID đã được
+        // reconcileSettlementImports() ghi vào raw_data.
+
+        const billImportId = positiveId(
+            settlementRawData.paymentBillImportId,
+            "AFFILIATE_PAYMENT_BILL_IMPORT_INVALID"
+        );
+
+        const adviceImportId = positiveId(
+            settlementRawData.paymentAdviceImportId,
+            "AFFILIATE_PAYMENT_ADVICE_IMPORT_INVALID"
+        );
+
+        if (String(billImportId) === String(adviceImportId)) {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_REPORT_IMPORT_INVALID"
+            );
+        }
+
+        const expectedBillRows = Number(
+            settlementRawData.paymentBillRows
+        );
+
+        if (
+            !Number.isSafeInteger(expectedBillRows) ||
+            expectedBillRows <= 0
+        ) {
+            throw new Error(
+                "AFFILIATE_PAYMENT_BILL_ROW_COUNT_INVALID"
+            );
+        }
+
         const [importRows] = await conn.execute(
             `SELECT
                 i.id AS import_id,
-                i.report_type,
+                i.network_id,
                 i.status AS import_status,
+
                 r.id AS row_id,
+                r.report_type,
                 r.payment_advice_id,
                 r.currency,
+                r.payment_status,
+                r.invoice_status,
                 r.reconciliation_status,
                 r.approved_commission,
-                r.final_amount
-             FROM affiliate_settlement_imports i
-             JOIN affiliate_settlement_import_rows r
-                ON r.import_id = i.id
+                r.final_amount,
+                r.payment_bill_period,
+                r.payment_period,
+                r.bill_cycle
+
+             FROM affiliate_settlement_import_rows r
+
+             JOIN affiliate_settlement_imports i
+                ON i.id = r.import_id
+
              WHERE i.network_id = ?
-               AND i.report_type IN ('payment_bill', 'payment_advice')
+               AND i.id IN (?, ?)
                AND i.status IN ('success', 'partial')
                AND r.payment_advice_id = ?
-             ORDER BY i.id DESC, r.id DESC`,
-            [order.network_id, adviceId]
+               AND r.report_type IN (
+                    'payment_bill',
+                    'payment_advice'
+               )
+
+             ORDER BY
+                r.report_type ASC,
+                r.id ASC
+
+             FOR UPDATE`,
+            [
+                order.network_id,
+                billImportId,
+                adviceImportId,
+                adviceId
+            ]
         );
 
-        const latestReports = new Map();
+        const billRows = importRows.filter(
+            row =>
+                String(row.import_id) === String(billImportId) &&
+                row.report_type === "payment_bill"
+        );
 
-        for (const row of importRows) {
-            if (!latestReports.has(row.report_type)) {
-                latestReports.set(row.report_type, row);
-            }
+        const adviceRows = importRows.filter(
+            row =>
+                String(row.import_id) === String(adviceImportId) &&
+                row.report_type === "payment_advice"
+        );
+
+        // Phải đúng import và đúng số dòng đã đối chiếu.
+        if (
+            billRows.length !== expectedBillRows ||
+            adviceRows.length !== 1
+        ) {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_REPORT_ROW_COUNT_MISMATCH"
+            );
         }
 
-        const bill = latestReports.get("payment_bill");
-        const advice = latestReports.get("payment_advice");
+        // =====================================================
+        // 5. VALIDATE ALL PAYMENT BILL ROWS
+        // =====================================================
 
-        if (!bill || !advice) {
+        let aggregatedBillAmount = 0n;
+
+        for (const billRow of billRows) {
+            if (
+                String(billRow.payment_advice_id || "").trim() !==
+                adviceId
+            ) {
+                throw new Error(
+                    "AFFILIATE_PAYMENT_BILL_ADVICE_MISMATCH"
+                );
+            }
+
+            if (
+                billRow.reconciliation_status !== "matched"
+            ) {
+                throw new Error(
+                    "AFFILIATE_PAYMENT_BILL_NOT_MATCHED"
+                );
+            }
+
+            if (
+                String(billRow.currency || "")
+                    .trim()
+                    .toUpperCase() !== "VND"
+            ) {
+                throw new Error(
+                    "AFFILIATE_SETTLEMENT_CURRENCY_INVALID"
+                );
+            }
+
+            if (
+                String(billRow.payment_status || "")
+                    .trim()
+                    .toLowerCase() !== "paid"
+            ) {
+                throw new Error(
+                    "AFFILIATE_SETTLEMENT_SOURCE_PAYMENT_NOT_PAID"
+                );
+            }
+
+            let rowAmount;
+
+            try {
+                rowAmount = decimalToMinorUnits(
+                    billRow.approved_commission
+                );
+            } catch {
+                throw new Error(
+                    "AFFILIATE_SETTLEMENT_AMOUNT_INVALID"
+                );
+            }
+
+            if (
+                rowAmount === null ||
+                rowAmount <= 0n
+            ) {
+                throw new Error(
+                    "AFFILIATE_SETTLEMENT_AMOUNT_INVALID"
+                );
+            }
+
+            aggregatedBillAmount += rowAmount;
+        }
+
+        // =====================================================
+        // 6. VALIDATE PAYMENT ADVICE
+        // =====================================================
+
+        const advice = adviceRows[0];
+
+        if (
+            String(advice.payment_advice_id || "").trim() !==
+            adviceId
+        ) {
             throw new Error(
-                "AFFILIATE_SETTLEMENT_REPORT_PAIR_NOT_MATCHED"
+                "AFFILIATE_PAYMENT_ADVICE_ID_MISMATCH"
             );
         }
 
         if (
-            bill.reconciliation_status !== "matched" ||
             advice.reconciliation_status !== "matched"
         ) {
             throw new Error(
-                "AFFILIATE_SETTLEMENT_REPORT_PAIR_NOT_MATCHED"
+                "AFFILIATE_PAYMENT_ADVICE_NOT_MATCHED"
             );
         }
 
         if (
-            String(bill.currency || "").trim().toUpperCase() !== "VND" ||
-            String(advice.currency || "").trim().toUpperCase() !== "VND"
+            String(advice.currency || "")
+                .trim()
+                .toUpperCase() !== "VND"
         ) {
-            throw new Error("AFFILIATE_SETTLEMENT_CURRENCY_INVALID");
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_CURRENCY_INVALID"
+            );
         }
 
-        // Settlement Item phải liên kết chính xác với Order.
+        if (
+            String(advice.payment_status || "")
+                .trim()
+                .toLowerCase() !== "paid"
+        ) {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_SOURCE_PAYMENT_NOT_PAID"
+            );
+        }
+
+        let adviceFinalAmount;
+        let storedBillAmount;
+        let storedAdviceAmount;
+
+        try {
+            adviceFinalAmount = decimalToMinorUnits(
+                advice.final_amount
+            );
+
+            storedBillAmount = decimalToMinorUnits(
+                settlementRawData.billAmount
+            );
+
+            storedAdviceAmount = decimalToMinorUnits(
+                settlementRawData.adviceFinalAmount
+            );
+        } catch {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_AMOUNT_INVALID"
+            );
+        }
+
+        if (
+            adviceFinalAmount === null ||
+            storedBillAmount === null ||
+            storedAdviceAmount === null ||
+            adviceFinalAmount <= 0n ||
+            storedBillAmount <= 0n ||
+            storedAdviceAmount <= 0n
+        ) {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_AMOUNT_INVALID"
+            );
+        }
+
+        // Tổng tất cả dòng Bill phải khớp metadata đối chiếu.
+        if (aggregatedBillAmount !== storedBillAmount) {
+            throw new Error(
+                "AFFILIATE_PAYMENT_BILL_AGGREGATE_MISMATCH"
+            );
+        }
+
+        // Advice trong DB phải khớp metadata đối chiếu.
+        if (adviceFinalAmount !== storedAdviceAmount) {
+            throw new Error(
+                "AFFILIATE_PAYMENT_ADVICE_AMOUNT_MISMATCH"
+            );
+        }
+
+        // Tổng Bill phải khớp Payment Advice.
+        if (aggregatedBillAmount !== adviceFinalAmount) {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_REPORT_AMOUNT_MISMATCH"
+            );
+        }
+
+        // =====================================================
+        // 7. VERIFY SETTLEMENT ITEM
+        // =====================================================
+
         const [itemRows] = await conn.execute(
             `SELECT
                 id,
@@ -3410,29 +3923,54 @@ async function confirmOrderPayment(orderId, payload = {}, actorId) {
         }
 
         if (
-            String(item.currency || "").trim().toUpperCase() !== "VND" ||
-            String(settlement.currency || "").trim().toUpperCase() !== "VND"
+            String(item.currency || "")
+                .trim()
+                .toUpperCase() !== "VND"
         ) {
-            throw new Error("AFFILIATE_SETTLEMENT_CURRENCY_INVALID");
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_CURRENCY_INVALID"
+            );
         }
 
-        const orderPayout = decimalToMinorUnits(order.payout);
-        const itemAmount = decimalToMinorUnits(item.amount);
+        let orderPayout;
+        let itemAmount;
+
+        try {
+            orderPayout = decimalToMinorUnits(order.payout);
+            itemAmount = decimalToMinorUnits(item.amount);
+        } catch {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_AMOUNT_INVALID"
+            );
+        }
 
         if (
-            orderPayout <= 0 ||
-            orderPayout !== itemAmount
+            orderPayout === null ||
+            itemAmount === null ||
+            orderPayout <= 0n ||
+            itemAmount <= 0n
         ) {
-            throw new Error("AFFILIATE_SETTLEMENT_AMOUNT_MISMATCH");
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_AMOUNT_INVALID"
+            );
         }
 
-        // Không cho phép xác nhận trùng.
+        if (orderPayout !== itemAmount) {
+            throw new Error(
+                "AFFILIATE_SETTLEMENT_AMOUNT_MISMATCH"
+            );
+        }
+
+        // =====================================================
+        // 8. PREVENT DUPLICATE CONFIRMATION
+        // =====================================================
+
         const [existingRows] = await conn.execute(
             `SELECT id
              FROM affiliate_order_payment_confirmations
              WHERE order_id = ?
                AND status = 'confirmed'
-             LIMIT 1
+             LIMIT 2
              FOR UPDATE`,
             [order.id]
         );
@@ -3442,6 +3980,15 @@ async function confirmOrderPayment(orderId, payload = {}, actorId) {
                 "AFFILIATE_ORDER_PAYMENT_ALREADY_CONFIRMED"
             );
         }
+
+        // =====================================================
+        // 9. CREATE REPORT-BASED CONFIRMATION
+        // =====================================================
+
+        const proofReference = `REPORT_PAIR:${adviceId}`;
+
+        const confirmationNote =
+            "Xác nhận dựa trên toàn bộ Payment Bill thuộc import đã đối chiếu và Payment Advice tương ứng, kết hợp dữ liệu Order và Attribution đã xác minh.";
 
         const [insertResult] = await conn.execute(
             `INSERT INTO affiliate_order_payment_confirmations (
@@ -3464,6 +4011,10 @@ async function confirmOrderPayment(orderId, payload = {}, actorId) {
             ]
         );
 
+        // =====================================================
+        // 10. COMMIT
+        // =====================================================
+
         await conn.commit();
 
         return {
@@ -3473,16 +4024,26 @@ async function confirmOrderPayment(orderId, payload = {}, actorId) {
             paymentStatus: order.payment_status,
             proofReference,
             confirmedBy: actor,
-            actualPaymentConfirmed: true
+            paymentBillImportId: billImportId,
+            paymentAdviceImportId: adviceImportId,
+            paymentBillRows: billRows.length,
+            paymentBillAmount: settlementRawData.billAmount,
+            paymentAdviceAmount: settlementRawData.adviceFinalAmount,
+            actualPaymentConfirmed: true,
+            affiliateCreditsIssued: false
         };
+
     } catch (error) {
-        await conn.rollback();
+        try {
+            await conn.rollback();
+        } catch (_) {}
+
         throw error;
+
     } finally {
         conn.release();
     }
 }
-
 
 async function getOrderPaymentReview(options = {}) {
     const page = Math.max(1, Number(options.page) || 1);

@@ -2432,6 +2432,7 @@ router.get(
 ========================= */
 
 // POST /settlements/orders/:orderId/payment-confirmation
+
 router.post(
     "/settlements/orders/:orderId/payment-confirmation",
     requireContributorPermission("affiliate.manage"),
@@ -2444,10 +2445,7 @@ router.post(
 
             const result = await settlementService.confirmOrderPayment(
                 orderId,
-                {
-                    proofReference: req.body?.proofReference,
-                    confirmationNote: req.body?.confirmationNote
-                },
+                {},
                 req.user.id
             );
 
@@ -2681,7 +2679,8 @@ router.post(
 
             for (const orderId of orderIds) {
                 try {
-                    // Kiểm tra điều kiện trước khi xác nhận.
+                    // Kiểm tra toàn bộ điều kiện báo cáo và Order,
+                    // nhưng chưa yêu cầu xác nhận thanh toán.
                     const { eligibility } =
                         await getCommissionOrderContext(orderId, {
                             requirePaymentConfirmation: false
@@ -2691,22 +2690,19 @@ router.post(
                         results.push({
                             orderId,
                             status: "failed",
-                            errorCode: "ORDER_NOT_ELIGIBLE_FOR_PAYMENT_CONFIRMATION",
+                            errorCode:
+                                "ORDER_NOT_ELIGIBLE_FOR_PAYMENT_CONFIRMATION",
                             reasons: eligibility.reasons
                         });
 
                         continue;
                     }
 
-                    // Xác nhận thanh toán từ dữ liệu báo cáo đã đối chiếu.
+                    // Service tự tạo thông tin tham chiếu báo cáo.
                     const result =
                         await settlementService.confirmOrderPayment(
                             orderId,
-                            {
-                                proofReference: `REPORT:${orderId}`,
-                                confirmationNote:
-                                    "Xác nhận thanh toán dựa trên Payment Bill, Payment Advice và Conversion Report đã đối chiếu."
-                            },
+                            {},
                             req.user.id
                         );
 
@@ -2753,12 +2749,153 @@ router.post(
 //
 // Giữ lại lịch sử, không xóa bản ghi xác nhận.
 
+
+// =====================================================
+// ORDER PAYMENT CONFIRMATION - REVOKE / BULK REVOKE
+// =====================================================
+
+// Thu hồi một xác nhận thanh toán.
+// Không xóa lịch sử.
+// Không cho thu hồi nếu Order đã phát sinh Reward Ledger transaction.
+
+async function revokeOrderPaymentConfirmation(
+    orderId,
+    reason,
+    actorId
+) {
+    const conn = await db.getConnection();
+
+    try {
+        await conn.beginTransaction();
+
+        // 1. Khóa Order.
+        const [orderRows] = await conn.execute(
+            `SELECT id
+             FROM affiliate_orders
+             WHERE id = ?
+             LIMIT 1
+             FOR UPDATE`,
+            [orderId]
+        );
+
+        if (!orderRows.length) {
+            throw new Error("AFFILIATE_ORDER_NOT_FOUND");
+        }
+
+        // 2. Khóa xác nhận đang có hiệu lực.
+        const [confirmationRows] = await conn.execute(
+            `SELECT
+                id,
+                order_id,
+                settlement_id,
+                status
+             FROM affiliate_order_payment_confirmations
+             WHERE order_id = ?
+               AND status = 'confirmed'
+             ORDER BY id DESC
+             LIMIT 2
+             FOR UPDATE`,
+            [orderId]
+        );
+
+        if (!confirmationRows.length) {
+            throw new Error(
+                "AFFILIATE_ORDER_PAYMENT_CONFIRMATION_NOT_FOUND"
+            );
+        }
+
+        if (confirmationRows.length !== 1) {
+            throw new Error(
+                "AFFILIATE_ORDER_PAYMENT_CONFIRMATION_AMBIGUOUS"
+            );
+        }
+
+        const confirmation = confirmationRows[0];
+
+        // 3. Chặn thu hồi nếu Commission đã liên kết
+        // với giao dịch Reward Ledger.
+        const [commissionRows] = await conn.execute(
+            `SELECT
+                c.id,
+                c.reward_transaction_id,
+                rt.id AS actual_reward_transaction_id
+             FROM affiliate_commissions c
+             LEFT JOIN reward_transactions rt
+                ON rt.id = c.reward_transaction_id
+             WHERE c.order_id = ?
+               AND (
+                    c.reward_transaction_id IS NOT NULL
+                    OR rt.id IS NOT NULL
+               )
+             LIMIT 1
+             FOR UPDATE`,
+            [orderId]
+        );
+
+        if (commissionRows.length) {
+            throw new Error(
+                "ORDER_CREDITS_RECOVERY_REQUIRED_BEFORE_REVOCATION"
+            );
+        }
+
+        // 4. Thu hồi nhưng không xóa lịch sử.
+        const [updateResult] = await conn.execute(
+            `UPDATE affiliate_order_payment_confirmations
+             SET status = 'revoked',
+                 revoked_by = ?,
+                 revoked_at = NOW(),
+                 revocation_reason = ?,
+                 updated_at = NOW()
+             WHERE id = ?
+               AND order_id = ?
+               AND status = 'confirmed'`,
+            [
+                actorId,
+                reason,
+                confirmation.id,
+                orderId
+            ]
+        );
+
+        if (updateResult.affectedRows !== 1) {
+            throw new Error(
+                "ORDER_PAYMENT_CONFIRMATION_REVOCATION_FAILED"
+            );
+        }
+
+        await conn.commit();
+
+        return {
+            orderId: String(orderId),
+            confirmationId: String(confirmation.id),
+            settlementId: String(confirmation.settlement_id),
+            status: "revoked",
+            revokedBy: actorId,
+            reason
+        };
+
+    } catch (error) {
+        try {
+            await conn.rollback();
+        } catch (_) {}
+
+        throw error;
+
+    } finally {
+        conn.release();
+    }
+}
+
+
+// -----------------------------------------------------
+// POST /settlements/orders/:orderId/payment-confirmation/revoke
+// Body: { reason: "..." }
+// -----------------------------------------------------
+
 router.post(
     "/settlements/orders/:orderId/payment-confirmation/revoke",
     requireContributorPermission("affiliate.manage"),
     async (req, res) => {
-        const conn = await db.getConnection();
-
         try {
             const orderId = positiveId(
                 req.params.orderId,
@@ -2777,103 +2914,126 @@ router.post(
                 );
             }
 
-            await conn.beginTransaction();
-
-            const [orderRows] = await conn.execute(
-                `SELECT id
-                 FROM affiliate_orders
-                 WHERE id = ?
-                 LIMIT 1
-                 FOR UPDATE`,
-                [orderId]
-            );
-
-            if (!orderRows.length) {
-                throw new Error("AFFILIATE_ORDER_NOT_FOUND");
-            }
-
-            const [confirmationRows] = await conn.execute(
-                `SELECT
-                    id,
-                    settlement_id,
-                    status
-                 FROM affiliate_order_payment_confirmations
-                 WHERE order_id = ?
-                   AND status = 'confirmed'
-                 ORDER BY id DESC
-                 LIMIT 2
-                 FOR UPDATE`,
-                [orderId]
-            );
-
-            if (!confirmationRows.length) {
-                throw new Error(
-                    "AFFILIATE_ORDER_PAYMENT_CONFIRMATION_NOT_FOUND"
-                );
-            }
-
-            if (confirmationRows.length !== 1) {
-                throw new Error(
-                    "AFFILIATE_ORDER_PAYMENT_CONFIRMATION_AMBIGUOUS"
-                );
-            }
-
-            const confirmation = confirmationRows[0];
-
-            // Không thu hồi mù khi Order đã phát sinh Credits.
-            // Phải xử lý qua Commission/Recovery trước khi thu hồi.
-            const [commissionRows] = await conn.execute(
-                `SELECT
-                    id,
-                    reward_transaction_id
-                 FROM affiliate_commissions
-                 WHERE order_id = ?
-                   AND reward_transaction_id IS NOT NULL
-                 LIMIT 1`,
-                [orderId]
-            );
-
-            if (commissionRows.length) {
-                throw new Error(
-                    "ORDER_CREDITS_RECOVERY_REQUIRED_BEFORE_REVOCATION"
-                );
-            }
-
-            await conn.execute(
-                `UPDATE affiliate_order_payment_confirmations
-                 SET status = 'revoked',
-                     revoked_by = ?,
-                     revoked_at = NOW(),
-                     revocation_reason = ?,
-                     updated_at = NOW()
-                 WHERE id = ?
-                   AND status = 'confirmed'`,
-                [
-                    req.user.id,
+            const result =
+                await revokeOrderPaymentConfirmation(
+                    orderId,
                     reason,
-                    confirmation.id
-                ]
-            );
-
-            await conn.commit();
+                    req.user.id
+                );
 
             return res.json({
                 success: true,
                 message: "ORDER_PAYMENT_CONFIRMATION_REVOKED",
-                data: {
-                    orderId,
-                    confirmationId: confirmation.id,
-                    settlementId: confirmation.settlement_id,
-                    status: "revoked",
-                    revokedBy: req.user.id,
-                    reason
-                }
+                data: result
             });
+
         } catch (error) {
-            await conn.rollback();
             return sendError(res, error);
-        } finally {
-            conn.release();
+        }
+    }
+);
+
+
+// -----------------------------------------------------
+// POST /settlements/orders/bulk-revoke
+//
+// Body:
+// {
+//   "orderIds": [1001, 1002],
+//   "reason": "Xác nhận nhầm giao dịch"
+// }
+//
+// Mỗi Order có transaction riêng.
+// Một Order thất bại không ảnh hưởng Order khác.
+// -----------------------------------------------------
+
+router.post(
+    "/settlements/orders/bulk-revoke",
+    requireContributorPermission("affiliate.manage"),
+    async (req, res) => {
+        try {
+            const body = req.body || {};
+
+            if (
+                !Array.isArray(body.orderIds) ||
+                !body.orderIds.length ||
+                body.orderIds.length > 500
+            ) {
+                throw new Error("INVALID_BULK_ORDER_IDS");
+            }
+
+            const reason = optionalText(
+                body.reason,
+                500,
+                "PAYMENT_REVOCATION_REASON_REQUIRED"
+            );
+
+            if (!reason) {
+                throw new Error(
+                    "PAYMENT_REVOCATION_REASON_REQUIRED"
+                );
+            }
+
+            const orderIds = [
+                ...new Set(
+                    body.orderIds.map(id =>
+                        positiveId(
+                            id,
+                            "INVALID_AFFILIATE_ORDER_ID"
+                        )
+                    )
+                )
+            ];
+
+            const results = [];
+
+            for (const orderId of orderIds) {
+                try {
+                    const result =
+                        await revokeOrderPaymentConfirmation(
+                            orderId,
+                            reason,
+                            req.user.id
+                        );
+
+                    results.push({
+                        orderId,
+                        status: "revoked",
+                        data: result
+                    });
+
+                } catch (error) {
+                    results.push({
+                        orderId,
+                        status: "failed",
+                        errorCode: String(
+                            error.message ||
+                            "ORDER_PAYMENT_CONFIRMATION_REVOCATION_FAILED"
+                        ).slice(0, 100)
+                    });
+                }
+            }
+
+            const revokedCount = results.filter(
+                item => item.status === "revoked"
+            ).length;
+
+            const failedCount =
+                results.length - revokedCount;
+
+            return res.json({
+                success: true,
+                message: "BULK_PAYMENT_CONFIRMATION_REVOCATION_FINISHED",
+                summary: {
+                    totalOrders: orderIds.length,
+                    revokedOrders: revokedCount,
+                    failedOrders: failedCount
+                },
+                results
+            });
+
+        } catch (error) {
+            return sendError(res, error);
         }
     }
 );

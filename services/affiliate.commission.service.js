@@ -575,16 +575,39 @@ async function processOrderCommission(orderId) {
 
         const difference = targetAmount - currentTotal;
 
-        if (difference === 0n) {
-            await conn.commit();
+        
+if (difference === 0n) {
+    const [existingCommissionRows] = await conn.execute(
+        `SELECT
+            id,
+            reward_transaction_id
+         FROM affiliate_commissions
+         WHERE order_id = ?
+           AND status = 'confirmed'
+           AND event_type IN ('commission', 'adjustment')
+           AND reward_transaction_id IS NOT NULL
+         ORDER BY id DESC
+         LIMIT 1`,
+        [order.id]
+    );
 
-            return {
-                success: true,
-                duplicate: true,
-                message: "Hoa hồng đã được xử lý",
-                totalCredits: formatDecimal(currentTotal)
-            };
-        }
+    const existingCommission = existingCommissionRows[0] || null;
+
+    await conn.commit();
+
+    return {
+        success: true,
+        duplicate: true,
+        message: "Hoa hồng đã được xử lý",
+        commissionId: existingCommission
+            ? String(existingCommission.id)
+            : null,
+        rewardTransactionId: existingCommission
+            ? String(existingCommission.reward_transaction_id)
+            : null,
+        totalCredits: formatDecimal(currentTotal)
+    };
+}
 
         // Không cộng lại hoa hồng nếu còn khoản thu hồi cũ.
         if (
@@ -774,48 +797,93 @@ async function assertOrderSettlementConfirmed(conn, order) {
         );
     }
 
-    // Settlement chỉ cần tồn tại và chưa bị từ chối.
-    // Không dùng status = confirmed làm bằng chứng nhận tiền.
-    const [settlements] = await conn.execute(
+    // Phải có đúng một xác nhận thanh toán đang hiệu lực.
+    const [confirmationRows] = await conn.execute(
+        `SELECT
+            id,
+            order_id,
+            settlement_id,
+            payment_status,
+            confirmed_by,
+            confirmed_at
+         FROM affiliate_order_payment_confirmations
+         WHERE order_id = ?
+           AND status = 'confirmed'
+         ORDER BY id DESC
+         LIMIT 2
+         FOR UPDATE`,
+        [order.id]
+    );
+
+    if (!confirmationRows.length) {
+        throw settlementError(
+            "AFFILIATE_ORDER_PAYMENT_CONFIRMATION_MISSING",
+            "Order chưa được xác nhận thanh toán."
+        );
+    }
+
+    if (confirmationRows.length !== 1) {
+        throw settlementError(
+            "AFFILIATE_ORDER_PAYMENT_CONFIRMATION_AMBIGUOUS",
+            "Order có nhiều xác nhận thanh toán đang hiệu lực."
+        );
+    }
+
+    const confirmation = confirmationRows[0];
+
+    if (
+        String(confirmation.payment_status || "").trim().toLowerCase() !== "paid" ||
+        !confirmation.confirmed_by ||
+        !confirmation.confirmed_at ||
+        !confirmation.settlement_id
+    ) {
+        throw settlementError(
+            "AFFILIATE_ORDER_PAYMENT_CONFIRMATION_INVALID",
+            "Thông tin xác nhận thanh toán không hợp lệ."
+        );
+    }
+
+    // Settlement phải đúng với xác nhận của Order.
+    // Không bắt buộc Settlement.status = confirmed.
+    const [settlementRows] = await conn.execute(
         `SELECT
             id,
             network_id,
             payment_advice_id,
             currency,
+            source_payment_status,
             status,
             raw_data
          FROM affiliate_settlements
-         WHERE network_id = ?
+         WHERE id = ?
+           AND network_id = ?
            AND payment_advice_id = ?
            AND status <> 'rejected'
-         ORDER BY id DESC
          LIMIT 2
          FOR UPDATE`,
-        [order.network_id, order.payment_advice_id]
+        [
+            confirmation.settlement_id,
+            order.network_id,
+            order.payment_advice_id
+        ]
     );
 
-    if (!settlements.length) {
+    if (settlementRows.length !== 1) {
         throw settlementError(
             "AFFILIATE_ORDER_SETTLEMENT_NOT_FOUND",
-            "Không tìm thấy Settlement tương ứng với Payment Advice ID."
+            "Không tìm thấy Settlement hợp lệ tương ứng với xác nhận Order."
         );
     }
 
-    if (settlements.length !== 1) {
-        throw settlementError(
-            "AFFILIATE_ORDER_SETTLEMENT_AMBIGUOUS",
-            "Có nhiều Settlement cùng Payment Advice ID."
-        );
-    }
-
-    const settlement = settlements[0];
+    const settlement = settlementRows[0];
 
     if (
-        String(settlement.currency || "").trim().toUpperCase() !== "VND"
+        String(settlement.currency || "").trim().toUpperCase() !== "VND" ||
+        normalizeStatus(settlement.source_payment_status) !== "paid"
     ) {
         throw settlementError(
-            "AFFILIATE_ORDER_SETTLEMENT_CURRENCY_INVALID",
-            "Settlement không sử dụng VND."
+            "AFFILIATE_ORDER_SETTLEMENT_CONFIRMATION_INVALID",
+            "Settlement không có trạng thái thanh toán VND hợp lệ."
         );
     }
 
@@ -828,8 +896,8 @@ async function assertOrderSettlementConfirmed(conn, order) {
         );
     }
 
-    // Settlement Item phải thuộc đúng Order.
-    const [items] = await conn.execute(
+    // Kiểm tra đúng một Settlement Item.
+    const [itemRows] = await conn.execute(
         `SELECT
             id,
             settlement_id,
@@ -840,31 +908,29 @@ async function assertOrderSettlementConfirmed(conn, order) {
          FROM affiliate_settlement_items
          WHERE settlement_id = ?
            AND order_id = ?
-         ORDER BY id DESC
          LIMIT 2
          FOR UPDATE`,
         [settlement.id, order.id]
     );
 
-    if (!items.length) {
+    if (!itemRows.length) {
         throw settlementError(
             "AFFILIATE_ORDER_SETTLEMENT_ITEM_NOT_FOUND",
             "Order chưa có Settlement Item tương ứng."
         );
     }
 
-    if (items.length !== 1) {
+    if (itemRows.length !== 1) {
         throw settlementError(
             "AFFILIATE_ORDER_SETTLEMENT_ITEM_AMBIGUOUS",
             "Có nhiều Settlement Item cho cùng một Order."
         );
     }
 
-    const item = items[0];
+    const item = itemRows[0];
 
     if (
-        String(item.reconciliation_status || "").trim().toLowerCase() !==
-        "matched"
+        String(item.reconciliation_status || "").trim().toLowerCase() !== "matched"
     ) {
         throw settlementError(
             "AFFILIATE_ORDER_SETTLEMENT_ITEM_NOT_MATCHED",
@@ -899,74 +965,13 @@ async function assertOrderSettlementConfirmed(conn, order) {
         );
     }
 
-    // Bằng chứng thực nhận được lưu độc lập theo từng Order.
-    // Truy vấn toàn bộ xác nhận của Order để phát hiện cả trường hợp
-    // xác nhận trùng hoặc gắn nhầm Settlement.
-    const [confirmations] = await conn.execute(
-        `SELECT
-            id,
-            order_id,
-            settlement_id,
-            payment_status,
-            proof_reference,
-            confirmation_note,
-            confirmed_by,
-            confirmed_at,
-            status
-         FROM affiliate_order_payment_confirmations
-         WHERE order_id = ?
-           AND status = 'confirmed'
-         ORDER BY id DESC
-         LIMIT 2
-         FOR UPDATE`,
-        [order.id]
-    );
-
-    if (!confirmations.length) {
-        throw settlementError(
-            "ORDER_PAYMENT_CONFIRMATION_REQUIRED",
-            "Order chưa được Admin xác nhận đã thực nhận tiền."
-        );
-    }
-
-    if (confirmations.length !== 1) {
-        throw settlementError(
-            "ORDER_PAYMENT_CONFIRMATION_CONFLICT",
-            "Order có nhiều bản ghi xác nhận thực nhận tiền."
-        );
-    }
-
-    const confirmation = confirmations[0];
-
-    const validConfirmation = Boolean(
-        String(confirmation.order_id) === String(order.id) &&
-        String(confirmation.settlement_id) === String(settlement.id) &&
-        String(confirmation.payment_status || "")
-            .trim()
-            .toLowerCase() === "paid" &&
-        String(confirmation.proof_reference || "").trim() &&
-        String(confirmation.confirmation_note || "").trim() &&
-        confirmation.confirmed_by &&
-        confirmation.confirmed_at
-    );
-
-    if (!validConfirmation) {
-        throw settlementError(
-            "ORDER_PAYMENT_CONFIRMATION_INVALID",
-            "Bằng chứng xác nhận thực nhận của Order không hợp lệ."
-        );
-    }
-
     return {
+        confirmationId: confirmation.id,
         settlementId: settlement.id,
         settlementItemId: item.id,
-        confirmationId: confirmation.id,
-        confirmedBy: confirmation.confirmed_by,
-        confirmedAt: confirmation.confirmed_at,
         verifiedAmount: formatDecimal(itemAmount)
     };
 }
-
 
 // =====================================================
 // EXPORTS
