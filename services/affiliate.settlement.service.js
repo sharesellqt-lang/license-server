@@ -4197,15 +4197,25 @@ async function confirmOrderPayment(orderId, payload = {}, actorId) {
         // 4. VERIFY EXACT RECONCILED IMPORTS
         // =====================================================
 
-        const billImportId = positiveId(
-            settlementRawData.paymentBillImportId,
-            "AFFILIATE_PAYMENT_BILL_IMPORT_INVALID"
+        const billImportId = positiveSettlementId(
+            settlementRawData.paymentBillImportId
         );
 
-        const adviceImportId = positiveId(
-            settlementRawData.paymentAdviceImportId,
-            "AFFILIATE_PAYMENT_ADVICE_IMPORT_INVALID"
+        const adviceImportId = positiveSettlementId(
+            settlementRawData.paymentAdviceImportId
         );
+
+        if (!billImportId) {
+            throw new Error(
+                "AFFILIATE_PAYMENT_BILL_IMPORT_INVALID"
+            );
+        }
+
+        if (!adviceImportId) {
+            throw new Error(
+                "AFFILIATE_PAYMENT_ADVICE_IMPORT_INVALID"
+            );
+        }
 
         if (String(billImportId) === String(adviceImportId)) {
             throw new Error(
