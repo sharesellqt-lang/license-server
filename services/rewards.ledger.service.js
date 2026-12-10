@@ -676,6 +676,13 @@ async function creditWalletWithConnection(conn, data) {
     });
 }
 
+async function debitWalletWithConnection(conn, data) {
+    return applyTransactionWithConnection(conn, {
+        ...data,
+        type: "debit"
+    });
+}
+
 /**
  * Đảo một khoản Credits Affiliate.
  * Caller quản lý transaction.
@@ -891,5 +898,6 @@ module.exports = {
     creditWallet,
     debitWallet,
     creditWalletWithConnection,
-    reverseCreditWithConnection
+    reverseCreditWithConnection,
+    debitWalletWithConnection
 };
