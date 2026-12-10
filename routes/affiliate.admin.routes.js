@@ -3510,39 +3510,57 @@ router.post(
 );
 
 
+
 // GET /settlements/orders/review/export
-// Xuất CSV toàn bộ dữ liệu review, không giới hạn 100 dòng.
+// Xuất toàn bộ Order Payment Review thành file Excel XLSX.
 
 router.get(
     "/settlements/orders/review/export",
     requireContributorPermission("affiliate.view"),
     async (req, res) => {
         try {
+            const XLSX = require("xlsx");
+
             const options = {
-                networkCode: req.query.networkCode || "lazada",
+                networkCode: optionalText(
+                    req.query.networkCode || "lazada",
+                    50,
+                    "AFFILIATE_NETWORK_REQUIRED"
+                ),
+
                 settlementId: optionalPositiveId(
                     req.query.settlementId,
                     "INVALID_AFFILIATE_SETTLEMENT_ID"
                 ),
+
                 userId: optionalPositiveId(
                     req.query.userId,
                     "INVALID_USER_ID"
                 ),
-                paymentStatus: optionalText(
+
+                paymentStatus: optionalEnum(
                     req.query.paymentStatus,
-                    80,
+                    [
+                        "paid",
+                        "payment in progress",
+                        "unpaid",
+                        "other / pending"
+                    ],
                     "INVALID_ORDER_PAYMENT_STATUS"
                 ),
+
                 search: optionalText(
                     req.query.search,
                     150,
                     "INVALID_SEARCH_KEYWORD"
                 ),
-                  result: optionalEnum(
+
+                result: optionalEnum(
                     req.query.result,
                     ["passed", "failed", "pending"],
                     "INVALID_AFFILIATE_SETTLEMENT_REVIEW_RESULT"
                 ),
+
                 reason: optionalText(
                     req.query.reason,
                     100,
@@ -3550,6 +3568,7 @@ router.get(
                 )
             };
 
+            // Lấy toàn bộ dữ liệu theo bộ lọc, không giới hạn trang.
             const allItems = [];
             let page = 1;
             let total = 0;
@@ -3562,84 +3581,213 @@ router.get(
                         limit: 100
                     });
 
-                total = result.total;
-                allItems.push(...result.items);
+                const items = Array.isArray(result.items)
+                    ? result.items
+                    : [];
+
+                total = Number(result.total) || 0;
+
+                if (!items.length) {
+                    break;
+                }
+
+                allItems.push(...items);
                 page++;
+
             } while (allItems.length < total);
+
+            // Giới hạn an toàn để tránh tạo file quá lớn.
+            if (allItems.length > 100000) {
+                throw new Error(
+                    "AFFILIATE_REVIEW_EXPORT_TOO_MANY_ROWS"
+                );
+            }
 
             const columns = [
                 ["orderId", "Order ID"],
-                ["userId", "User ID"],
                 ["networkCode", "Network"],
+                ["userId", "User ID"],
+
+                ["clickCode", "Click Code"],
+                ["clickMatched", "Click Matched"],
+                ["userMatched", "User Matched"],
+                ["productMatched", "Product Matched"],
+                ["attributionStatus", "Attribution"],
+
                 ["externalCheckoutId", "Checkout ID"],
-                ["externalSubOrderId", "Sub Order ID"],
+                ["externalSubOrderId", "SubOrder ID"],
                 ["productName", "Product"],
+
                 ["paymentAdviceId", "Payment Advice ID"],
                 ["paymentStatus", "Conversion Payment Status"],
 
                 ["payout", "Payout Gross"],
-                ["taxAmount", "Adjustment / Withholding"],
+                ["taxAmount", "Adjustment / Khấu trừ"],
                 ["allocatedNetAmount", "Credits Net"],
                 ["adviceFinalAmount", "Payment Advice Final Amount"],
                 ["currency", "Currency"],
 
+                ["orderValidity", "Order Validity"],
+
                 ["settlementId", "Settlement ID"],
                 ["settlementItemId", "Settlement Item ID"],
                 ["settlementStatus", "Settlement Status"],
+
                 ["result", "Review Result"],
-                ["reasons", "Reasons"],
+                ["reasons", "Review Reasons"],
+
+                ["confirmationId", "Payment Confirmation ID"],
                 ["proofReference", "Proof Reference"],
+                ["confirmationNote", "Confirmation Note"],
+                ["confirmedBy", "Confirmed By"],
                 ["confirmedAt", "Confirmed At"]
             ];
-            const escapeCsv = value => {
+
+            const safeCell = value => {
+                if (
+                    value === null ||
+                    value === undefined
+                ) {
+                    return "";
+                }
+
                 let text = Array.isArray(value)
                     ? value.join("; ")
-                    : value === null || value === undefined
-                        ? ""
-                        : String(value);
+                    : String(value);
 
-                // Ngăn CSV Formula Injection.
+                // Phòng chống Excel Formula Injection.
                 if (/^[=+\-@]/.test(text)) {
                     text = "'" + text;
                 }
 
-                return `"${text.replace(/"/g, '""')}"`;
+                return text;
             };
 
-            const lines = [
-                columns.map(column => escapeCsv(column[1])).join(",")
-            ];
+            const rows = allItems.map(item => {
+                const confirmation =
+                    item.paymentConfirmation || {};
 
-            for (const item of allItems) {
                 const row = {
                     ...item,
+
+                    clickMatched: item.clickMatched
+                        ? "Yes"
+                        : "No",
+
+                    userMatched: item.userMatched
+                        ? "Yes"
+                        : "No",
+
+                    productMatched: item.productMatched
+                        ? "Yes"
+                        : "No",
+
                     reasons: item.reasons,
+
+                    confirmationId: confirmation.id || "",
                     proofReference:
-                        item.paymentConfirmation?.proofReference || "",
+                        confirmation.proofReference || "",
+                    confirmationNote:
+                        confirmation.confirmationNote || "",
+                    confirmedBy:
+                        confirmation.confirmedBy || "",
                     confirmedAt:
-                        item.paymentConfirmation?.confirmedAt || ""
+                        confirmation.confirmedAt || ""
                 };
 
-                lines.push(
-                    columns.map(column =>
-                        escapeCsv(row[column[0]])
-                    ).join(",")
+                return columns.map(([key]) =>
+                    safeCell(row[key])
                 );
+            });
+
+            const worksheet = XLSX.utils.aoa_to_sheet([
+                columns.map(column => column[1]),
+                ...rows
+            ]);
+
+            // Độ rộng cột.
+            worksheet["!cols"] = [
+                { wch: 14 },
+                { wch: 14 },
+                { wch: 12 },
+                { wch: 22 },
+                { wch: 15 },
+                { wch: 15 },
+                { wch: 15 },
+                { wch: 16 },
+                { wch: 24 },
+                { wch: 24 },
+                { wch: 35 },
+                { wch: 24 },
+                { wch: 24 },
+                { wch: 18 },
+                { wch: 22 },
+                { wch: 18 },
+                { wch: 25 },
+                { wch: 12 },
+                { wch: 15 },
+                { wch: 18 },
+                { wch: 20 },
+                { wch: 16 },
+                { wch: 45 },
+                { wch: 22 },
+                { wch: 35 },
+                { wch: 40 },
+                { wch: 15 },
+                { wch: 22 }
+            ];
+
+            // Bật bộ lọc Excel trên toàn bộ bảng.
+            if (rows.length) {
+                worksheet["!autofilter"] = {
+                    ref: XLSX.utils.encode_range({
+                        s: { r: 0, c: 0 },
+                        e: {
+                            r: rows.length,
+                            c: columns.length - 1
+                        }
+                    })
+                };
             }
 
-            const csv = "\uFEFF" + lines.join("\r\n");
+            const workbook = XLSX.utils.book_new();
+
+            XLSX.utils.book_append_sheet(
+                workbook,
+                worksheet,
+                "Order Payment Review"
+            );
+
+            workbook.Props = {
+                Title: "Affiliate Order Payment Review",
+                Subject: "Order Payment Reconciliation",
+                Author: "Sharesell",
+                CreatedDate: new Date()
+            };
+
+            const buffer = XLSX.write(workbook, {
+                bookType: "xlsx",
+                type: "buffer",
+                compression: true
+            });
 
             res.setHeader(
                 "Content-Type",
-                "text/csv; charset=utf-8"
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             );
 
             res.setHeader(
                 "Content-Disposition",
-                'attachment; filename="affiliate-order-payment-review.csv"'
+                'attachment; filename="affiliate-order-payment-review.xlsx"'
             );
 
-            return res.send(csv);
+            res.setHeader(
+                "Content-Length",
+                buffer.length
+            );
+
+            return res.send(buffer);
+
         } catch (error) {
             return sendError(res, error);
         }
