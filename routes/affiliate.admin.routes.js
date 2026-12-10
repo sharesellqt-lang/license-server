@@ -3603,6 +3603,43 @@ router.get(
                 );
             }
 
+            const calculateGrossNetDifference = (gross, net) => {
+                const toMinorUnits = value => {
+                    const normalized = String(value ?? "0")
+                        .replace(/,/g, "")
+                        .trim();
+
+                    const match = normalized.match(
+                        /^(-?)(\d+)(?:\.(\d{1,2}))?$/
+                    );
+
+                    if (!match) {
+                        throw new Error("INVALID_ADJUSTMENT_AMOUNT");
+                    }
+
+                    const sign = match[1] === "-" ? -1n : 1n;
+                    const whole = BigInt(match[2]);
+                    const fraction = BigInt(
+                        (match[3] || "").padEnd(2, "0")
+                    );
+
+                    return sign * (whole * 100n + fraction);
+                };
+
+                const difference =
+                    toMinorUnits(gross) - toMinorUnits(net);
+
+                const sign = difference < 0n ? "-" : "";
+                const absolute =
+                    difference < 0n ? -difference : difference;
+
+                return (
+                    sign +
+                    (absolute / 100n).toString() +
+                    "." +
+                    String(absolute % 100n).padStart(2, "0")
+                );
+            };
             const columns = [
                 ["orderId", "Order ID"],
                 ["networkCode", "Network"],
@@ -3622,7 +3659,7 @@ router.get(
                 ["paymentStatus", "Conversion Payment Status"],
 
                 ["payout", "Payout Gross"],
-                ["taxAmount", "Adjustment / Khấu trừ"],
+                ["grossNetDifference", "Gross - Net Difference"],
                 ["allocatedNetAmount", "Credits Net"],
                 ["adviceFinalAmount", "Payment Advice Final Amount"],
                 ["currency", "Currency"],
@@ -3669,6 +3706,11 @@ router.get(
 
                 const row = {
                     ...item,
+
+                    grossNetDifference: calculateGrossNetDifference(
+                            item.payout,
+                            item.adviceFinalAmount
+                        ),
 
                     clickMatched: item.clickMatched
                         ? "Yes"
