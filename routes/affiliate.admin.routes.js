@@ -3576,16 +3576,21 @@ router.get(
                 ["productName", "Product"],
                 ["paymentAdviceId", "Payment Advice ID"],
                 ["paymentStatus", "Conversion Payment Status"],
-                ["payout", "Payout"],
+
+                ["payout", "Payout Gross"],
+                ["taxAmount", "Tax / Withholding"],
+                ["allocatedNetAmount", "Credits Net"],
+                ["adviceFinalAmount", "Payment Advice Final Amount"],
                 ["currency", "Currency"],
+
                 ["settlementId", "Settlement ID"],
+                ["settlementItemId", "Settlement Item ID"],
                 ["settlementStatus", "Settlement Status"],
                 ["result", "Review Result"],
                 ["reasons", "Reasons"],
                 ["proofReference", "Proof Reference"],
                 ["confirmedAt", "Confirmed At"]
             ];
-
             const escapeCsv = value => {
                 let text = Array.isArray(value)
                     ? value.join("; ")

@@ -4901,9 +4901,10 @@ async function getOrderPaymentReview(options = {}) {
 
         LEFT JOIN (
             SELECT
-                si.settlement_id,
-                si.order_id,
-                COUNT(*) AS item_count,
+            si.settlement_id,
+            si.order_id,
+            COUNT(*) AS item_count,
+            MAX(si.id) AS settlement_item_id,
                 SUM(
                     CASE WHEN si.reconciliation_status = 'matched'
                     THEN 1 ELSE 0 END
@@ -5219,7 +5220,21 @@ async function getOrderPaymentReview(options = {}) {
             paymentAdviceId: row.payment_advice_id,
             paymentStatus: row.payment_status,
 
+            // Payout Gross từ Conversion Order.
             payout: row.payout,
+
+            // Thuế/khấu trừ: chưa có nguồn dữ liệu riêng.
+            taxAmount: null,
+
+            // Net được phân bổ chính xác cho Order.
+            allocatedNetAmount: row.item_amount,
+
+            // Tổng Net của Payment Advice.
+            adviceFinalAmount: row.final_amount,
+
+            // ID dùng để đối chiếu Settlement Item.
+            settlementItemId: row.settlement_item_id,
+
             currency: row.currency,
 
             orderValidity: row.validity,
