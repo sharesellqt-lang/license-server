@@ -318,14 +318,26 @@ async function createCommissionEvent(conn, data) {
         );
     }
 
-    const amount = parsePayout(data.amount);
+// data.amount đã là minor units (1/100 Credit).
+// Không gọi parsePayout() vì sẽ nhân thêm DECIMAL_SCALE.
+let amount;
 
-    if (amount <= 0n) {
-        throw new Error(
-            "INVALID_AFFILIATE_COMMISSION_AMOUNT"
-        );
-    }
+try {
+    amount = BigInt(data.amount);
+} catch {
+    throw new Error(
+        "INVALID_AFFILIATE_COMMISSION_AMOUNT"
+    );
+}
 
+if (
+    amount <= 0n ||
+    amount > MAX_CREDITS_MINOR
+) {
+    throw new Error(
+        "INVALID_AFFILIATE_COMMISSION_AMOUNT"
+    );
+}
     const currency = String(data.currency || "VND")
         .trim()
         .toUpperCase();
@@ -504,36 +516,48 @@ async function createAndCollectRecovery(conn, data) {
     // 2. LOCK RECOVERY
     // =====================================================
 
-    const [recoveryRows] = await conn.execute(
-        `SELECT
-            id,
-            user_id,
-            order_id,
-            commission_id,
-            amount,
-            recovered_amount,
-            status
-         FROM affiliate_credit_recoveries
-         WHERE commission_id = ?
-         LIMIT 1
-         FOR UPDATE`,
-        [commissionId]
-    );
+        const [recoveryRows] = await conn.execute(
+            `SELECT
+                id,
+                user_id,
+                order_id,
+                commission_id,
+                amount,
+                recovered_amount,
+                status
+            FROM affiliate_credit_recoveries
+            WHERE commission_id = ?
+            LIMIT 1
+            FOR UPDATE`,
+            [commissionId]
+        );
 
-    let recovery;
+        let recovery;
 
-    if (recoveryRows.length) {
-        recovery = recoveryRows[0];
+        if (recoveryRows.length) {
+            recovery = recoveryRows[0];
 
-        if (
-            Number(recovery.user_id) !== userId ||
-            String(recovery.order_id) !== String(orderId) ||
-            String(recovery.commission_id) !== String(commissionId)
-        ) {
-            throw new Error(
-                "AFFILIATE_RECOVERY_CONFLICT"
-            );
-        }
+            if (
+                Number(recovery.user_id) !== userId ||
+                String(recovery.order_id) !== String(orderId) ||
+                String(recovery.commission_id) !== String(commissionId)
+            ) {
+                throw new Error(
+                    "AFFILIATE_RECOVERY_CONFLICT"
+                );
+            }
+
+            // Recovery đã hủy là trạng thái kết thúc.
+            // Không cho phép kích hoạt lại hoặc thu hồi thêm Credits.
+            if (
+                String(recovery.status || "")
+                    .trim()
+                    .toLowerCase() === "cancelled"
+            ) {
+                throw new Error(
+                    "AFFILIATE_RECOVERY_ALREADY_CANCELLED"
+                );
+            }
     } else {
         const [insertResult] = await conn.execute(
             `INSERT INTO affiliate_credit_recoveries (
