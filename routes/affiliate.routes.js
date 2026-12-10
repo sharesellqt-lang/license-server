@@ -368,6 +368,52 @@ router.get("/permissions", async (req, res) => {
         return handleError(res, error);
     }
 });
+
+/* =====================================================
+   MEMBER REWARD WALLET
+   Lấy số dư Credits thực tế của User đăng nhập.
+===================================================== */
+
+router.get("/wallet/me", async (req, res) => {
+    try {
+        const userId = getAuthenticatedUserId(req);
+
+        const [rows] = await db.execute(
+            `SELECT
+                user_id,
+                balance,
+                lifetime_earned,
+                lifetime_spent,
+                status
+             FROM reward_wallets
+             WHERE user_id = ?
+             LIMIT 1`,
+            [userId]
+        );
+
+        const wallet = rows[0] || null;
+
+        return res.json({
+            success: true,
+            wallet: {
+                userId,
+                balance: wallet
+                    ? minorToDecimal(decimalToMinor(wallet.balance))
+                    : "0.00",
+                lifetimeEarned: wallet
+                    ? minorToDecimal(decimalToMinor(wallet.lifetime_earned))
+                    : "0.00",
+                lifetimeSpent: wallet
+                    ? minorToDecimal(decimalToMinor(wallet.lifetime_spent))
+                    : "0.00",
+                status: wallet?.status || "active"
+            }
+        });
+    } catch (error) {
+        return handleError(res, error);
+    }
+});
+
 /* CREATE SHARE LINK */
 
 router.post(
