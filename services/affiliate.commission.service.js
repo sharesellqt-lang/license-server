@@ -187,6 +187,7 @@ function isConfirmedOrder(order) {
 // ORDER DATA
 // =====================================================
 
+
 async function getOrderForCommission(conn, orderId) {
     const [rows] = await conn.execute(
         `SELECT
@@ -217,13 +218,24 @@ async function getOrderForCommission(conn, orderId) {
         throw new Error("AFFILIATE_ORDER_NOT_ATTRIBUTED");
     }
 
+    const orderAttributionStatus = normalizeStatus(
+        order.attribution_status
+    );
+
+    const clickAttributionStatus = normalizeStatus(
+        order.click_attribution_status
+    );
+
     if (
-        String(order.attribution_status || "")
-            .trim()
-            .toLowerCase() !== "verified" ||
-        String(order.click_attribution_status || "")
-            .trim()
-            .toLowerCase() !== "verified"
+        !["verified", "matched"].includes(orderAttributionStatus) ||
+        !["verified", "matched"].includes(clickAttributionStatus)
+    ) {
+        throw new Error("AFFILIATE_ORDER_NOT_ATTRIBUTED");
+    }
+
+    if (
+        Number(order.attributed_user_id) <= 0 ||
+        !Number.isSafeInteger(Number(order.attributed_user_id))
     ) {
         throw new Error("AFFILIATE_ORDER_NOT_ATTRIBUTED");
     }
@@ -818,15 +830,24 @@ async function processOrderCommission(orderId) {
         // 2. VALIDATE ORDER ATTRIBUTION AND CURRENCY
         // =====================================================
 
+        const orderAttributionStatus = normalizeStatus(
+            order.attribution_status
+        );
+
         if (
             !order.click_id ||
+            !order.attributed_click_id ||
             !order.attributed_user_id ||
-            order.attribution_status !== "verified"
+            !["verified", "matched"].includes(orderAttributionStatus) ||
+            !["verified", "matched"].includes(
+                normalizeStatus(order.click_attribution_status)
+            )
         ) {
             throw new Error(
                 "AFFILIATE_ORDER_NOT_ATTRIBUTED"
             );
         }
+
 
         if (
             String(order.currency || "")
