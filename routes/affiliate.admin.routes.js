@@ -4008,8 +4008,31 @@ router.post(
 
             const batch = batchRows[0];
 
-            if (!["draft", "processing"].includes(batch.status)) {
+            const retryableBatchStatuses = [
+                "failed",
+                "completed_with_errors"
+            ];
+
+            if (
+                !["draft", "processing", ...retryableBatchStatuses]
+                    .includes(batch.status)
+            ) {
                 throw new Error("CREDIT_BATCH_NOT_PROCESSABLE");
+            }
+
+            // Batch đã kết thúc chỉ được chạy lại khi còn Item thất bại.
+            if (retryableBatchStatuses.includes(batch.status)) {
+                const [retryRows] = await conn.execute(
+                    `SELECT COUNT(*) AS retryable_count
+                    FROM affiliate_credit_batch_items
+                    WHERE batch_id = ?
+                    AND status = 'failed'`,
+                    [batchId]
+                );
+
+                if (Number(retryRows[0]?.retryable_count || 0) <= 0) {
+                    throw new Error("CREDIT_BATCH_NOT_PROCESSABLE");
+                }
             }
 
             // -------------------------------------------------
@@ -4115,7 +4138,7 @@ router.post(
                     JSON_OBJECT('recovered', i.status = 'processing')
                 FROM affiliate_credit_batch_items i
                 WHERE i.batch_id = ?
-                  AND i.status IN ('pending', 'processing')`,
+                  AND i.status IN ('pending', 'processing', 'failed')`,
                 [runId, batchId]
             );
 
@@ -4166,8 +4189,8 @@ router.post(
                     ON ri.batch_item_id = i.id
                    AND ri.run_id = ?
                  WHERE i.batch_id = ?
-                   AND i.status IN ('pending', 'processing')
-                   AND ri.status IN ('pending', 'processing')
+                    AND i.status IN ('pending', 'processing', 'failed')
+                    AND ri.status IN ('pending', 'processing')
                  ORDER BY i.id ASC`,
                 [runId, batchId]
             );
@@ -4194,7 +4217,7 @@ router.post(
      FROM affiliate_credit_batch_items
      WHERE id = ?
        AND batch_id = ?
-       AND status IN ('pending', 'processing')
+       AND status IN ('pending', 'processing', 'failed')
      LIMIT 1
      FOR UPDATE`,
     [itemId, batchId]
@@ -4210,7 +4233,7 @@ if (!claimCheckRows.length) {
              updated_at = NOW()
          WHERE id = ?
            AND run_id = ?
-           AND status IN ('pending', 'processing')`,
+           AND status IN ('pending', 'processing', 'failed')`,
         [runItemId, runId]
     );
 
