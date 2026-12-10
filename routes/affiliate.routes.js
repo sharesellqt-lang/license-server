@@ -764,6 +764,7 @@ router.get("/orders", async (req, res) => {
    Hiển thị hoa hồng Affiliate dưới dạng Credits.
 ===================================================== */
 
+
 router.get("/commissions", async (req, res) => {
     try {
         const userId = getAuthenticatedUserId(req);
@@ -793,6 +794,11 @@ router.get("/commissions", async (req, res) => {
 
         const search = optionalText(req.query.search);
 
+        // =====================================================
+        // BASE CONDITIONS
+        // Chỉ lấy commission thuộc đơn hàng của Member.
+        // =====================================================
+
         const baseConditions = [
             `EXISTS (
                 SELECT 1
@@ -810,6 +816,10 @@ router.get("/commissions", async (req, res) => {
             baseConditions.push("c.network_id = ?");
             baseParams.push(networkId);
         }
+
+        // =====================================================
+        // FILTER CONDITIONS
+        // =====================================================
 
         const conditions = [...baseConditions];
         const params = [...baseParams];
@@ -837,13 +847,21 @@ router.get("/commissions", async (req, res) => {
             )`);
 
             const keyword = `%${search}%`;
-            params.push(keyword, keyword, keyword);
+
+            params.push(
+                keyword,
+                keyword,
+                keyword
+            );
         }
 
         const where = `WHERE ${conditions.join(" AND ")}`;
         const baseWhere = `WHERE ${baseConditions.join(" AND ")}`;
 
-        // Danh sách commission và giao dịch Credits thực tế.
+        // =====================================================
+        // COMMISSION LIST
+        // =====================================================
+
         const [rows] = await db.execute(
             `SELECT
                 c.id,
@@ -914,15 +932,24 @@ router.get("/commissions", async (req, res) => {
                 ) AS recovery_transactions
 
              FROM affiliate_commissions c
+
              JOIN affiliate_networks n
                 ON n.id = c.network_id
+
              JOIN affiliate_orders o
                 ON o.id = c.order_id
+
              ${where}
+
              ORDER BY c.created_at DESC, c.id DESC
+
              LIMIT ? OFFSET ?`,
             [...params, limit, offset]
         );
+
+        // =====================================================
+        // FILTERED COUNT
+        // =====================================================
 
         const [countRows] = await db.execute(
             `SELECT COUNT(*) AS total
@@ -933,112 +960,246 @@ router.get("/commissions", async (req, res) => {
             params
         );
 
-        // Thống kê Credits thực tế, không JOIN trực tiếp để tránh nhân bản dòng.
+        // =====================================================
+        // STATISTICS
+        // Thống kê toàn bộ commission của Member.
+        // Không phụ thuộc search, status, orderId hoặc page.
+        // Có áp dụng networkId nếu được chọn.
+        // =====================================================
+
         const [statsRows] = await db.execute(
             `SELECT
+
+                -- Credits thực tế đã cộng vào Wallet
                 (
                     SELECT COALESCE(SUM(rt.amount), 0)
                     FROM reward_transactions rt
                     WHERE rt.user_id = ?
-                    AND rt.source = 'affiliate'
-                    AND rt.type = 'credit'
-                    AND rt.reference_type = 'affiliate_commission'
-                    AND EXISTS (
-                        SELECT 1
-                        FROM affiliate_commissions c
-                        JOIN affiliate_orders o ON o.id = c.order_id
-                        JOIN affiliate_clicks ac ON ac.id = o.click_id
-                        WHERE c.id = CAST(rt.reference_id AS UNSIGNED)
+                      AND rt.source = 'affiliate'
+                      AND rt.type = 'credit'
+                      AND rt.reference_type = 'affiliate_commission'
+                      AND EXISTS (
+                          SELECT 1
+                          FROM affiliate_commissions c
+                          JOIN affiliate_orders o
+                              ON o.id = c.order_id
+                          JOIN affiliate_clicks ac
+                              ON ac.id = o.click_id
+                          WHERE c.id = CAST(rt.reference_id AS UNSIGNED)
                             AND ac.user_id = ?
-                    )
+                            AND (
+                                ? IS NULL
+                                OR c.network_id = ?
+                            )
+                      )
                 ) AS credited_amount,
 
+                -- Credits đã thu hồi
                 (
                     SELECT COALESCE(SUM(rt.amount), 0)
                     FROM reward_transactions rt
                     WHERE rt.user_id = ?
-                    AND rt.source = 'affiliate'
-                    AND rt.type = 'reversal'
-                    AND (
-                        (
-                            rt.reference_type = 'affiliate_commission'
-                            AND EXISTS (
-                                SELECT 1
-                                FROM affiliate_commissions c
-                                JOIN affiliate_orders o ON o.id = c.order_id
-                                JOIN affiliate_clicks ac ON ac.id = o.click_id
-                                WHERE c.id = CAST(rt.reference_id AS UNSIGNED)
+                      AND rt.source = 'affiliate'
+                      AND rt.type = 'reversal'
+                      AND (
+                          (
+                              rt.reference_type = 'affiliate_commission'
+                              AND EXISTS (
+                                  SELECT 1
+                                  FROM affiliate_commissions c
+                                  JOIN affiliate_orders o
+                                      ON o.id = c.order_id
+                                  JOIN affiliate_clicks ac
+                                      ON ac.id = o.click_id
+                                  WHERE c.id = CAST(rt.reference_id AS UNSIGNED)
                                     AND ac.user_id = ?
-                            )
-                        )
-                        OR
-                        (
-                            rt.reference_type = 'affiliate_credit_recovery'
-                            AND EXISTS (
-                                SELECT 1
-                                FROM affiliate_credit_recoveries ar
-                                WHERE ar.id = CAST(rt.reference_id AS UNSIGNED)
+                                    AND (
+                                        ? IS NULL
+                                        OR c.network_id = ?
+                                    )
+                              )
+                          )
+                          OR
+                          (
+                              rt.reference_type = 'affiliate_credit_recovery'
+                              AND EXISTS (
+                                  SELECT 1
+                                  FROM affiliate_credit_recoveries ar
+                                  WHERE ar.id = CAST(rt.reference_id AS UNSIGNED)
                                     AND ar.user_id = ?
-                            )
-                        )
-                    )
+                              )
+                          )
+                      )
                 ) AS recovered_amount,
 
+                -- Tổng số commission records
                 (
                     SELECT COUNT(*)
                     FROM affiliate_commissions c
-                    JOIN affiliate_orders o ON o.id = c.order_id
+                    JOIN affiliate_orders o
+                        ON o.id = c.order_id
                     ${baseWhere}
                 ) AS total_records,
 
+                -- Số đơn hàng đang chờ duyệt
+                -- Đếm DISTINCT để không đếm trùng đơn.
+                (
+                    SELECT COUNT(DISTINCT
+                        CASE
+                            WHEN c.status = 'pending'
+                             AND c.event_type IN ('commission', 'adjustment')
+                            THEN c.order_id
+                        END
+                    )
+                    FROM affiliate_commissions c
+                    JOIN affiliate_orders o
+                        ON o.id = c.order_id
+                    ${baseWhere}
+                ) AS pending_orders,
+
+                -- Số đơn hàng đã xác nhận thành công
+                (
+                    SELECT COUNT(DISTINCT
+                        CASE
+                            WHEN c.status = 'confirmed'
+                             AND c.event_type IN ('commission', 'adjustment')
+                            THEN c.order_id
+                        END
+                    )
+                    FROM affiliate_commissions c
+                    JOIN affiliate_orders o
+                        ON o.id = c.order_id
+                    ${baseWhere}
+                ) AS approved_orders,
+
+                -- Hoa hồng đang chờ xử lý (VND)
                 (
                     SELECT COALESCE(SUM(c.amount), 0)
                     FROM affiliate_commissions c
-                    JOIN affiliate_orders o ON o.id = c.order_id
+                    JOIN affiliate_orders o
+                        ON o.id = c.order_id
                     ${baseWhere}
-                    AND c.status = 'pending'
-                    AND c.event_type IN ('commission', 'adjustment')
-                    AND c.currency = 'VND'
-                ) AS pending_amount`,
+                      AND c.status = 'pending'
+                      AND c.event_type IN ('commission', 'adjustment')
+                      AND c.currency = 'VND'
+                ) AS pending_amount
+
+            `,
             [
+                // credited_amount
                 userId,
                 userId,
+                networkId,
+                networkId,
+
+                // recovered_amount
                 userId,
                 userId,
+                networkId,
+                networkId,
                 userId,
+
+                // total_records
+                ...baseParams,
+
+                // pending_orders
+                ...baseParams,
+
+                // approved_orders
+                ...baseParams,
+
+                // pending_amount
                 ...baseParams
             ]
         );
+
+        // =====================================================
+        // NORMALIZE STATISTICS
+        // =====================================================
 
         const stats = statsRows[0] || {};
 
         const total = Number(countRows[0]?.total || 0);
 
-        const creditedAmount = decimalToMinor(stats.credited_amount);
-        const recoveredAmount = decimalToMinor(stats.recovered_amount);
-        const pendingAmount = decimalToMinor(stats.pending_amount);
+        const creditedAmount = decimalToMinor(
+            stats.credited_amount
+        );
+
+        const recoveredAmount = decimalToMinor(
+            stats.recovered_amount
+        );
+
+        const pendingAmount = decimalToMinor(
+            stats.pending_amount
+        );
+
+        // =====================================================
+        // RESPONSE
+        // =====================================================
 
         return res.json({
             success: true,
 
             commissions: rows.map(row => ({
                 ...row,
-                creditedAmount: String(row.credited_amount || 0),
-                recoveryAmount: String(row.recovery_amount || 0),
-                recoveredAmount: String(row.recovered_amount || 0),
+
+                creditedAmount: String(
+                    row.credited_amount || 0
+                ),
+
+                recoveryAmount: String(
+                    row.recovery_amount || 0
+                ),
+
+                recoveredAmount: String(
+                    row.recovered_amount || 0
+                ),
+
                 recoveryStatus: row.recovery_status || null,
-                creditedTransactions: Number(row.credited_transactions || 0),
-                recoveryTransactions: Number(row.recovery_transactions || 0)
+
+                creditedTransactions: Number(
+                    row.credited_transactions || 0
+                ),
+
+                recoveryTransactions: Number(
+                    row.recovery_transactions || 0
+                )
             })),
 
             stats: {
-                totalRecords: Number(stats.total_records || 0),
-                creditedAmount: minorToDecimal(creditedAmount),
-                recoveredAmount: minorToDecimal(recoveredAmount),
+                totalRecords: Number(
+                    stats.total_records || 0
+                ),
+
+                // Tổng Credits hoa hồng đã cộng thực tế
+                totalCommissionAmount: minorToDecimal(
+                    creditedAmount
+                ),
+
+                creditedAmount: minorToDecimal(
+                    creditedAmount
+                ),
+
+                recoveredAmount: minorToDecimal(
+                    recoveredAmount
+                ),
+
                 netCredits: minorToDecimal(
                     creditedAmount - recoveredAmount
                 ),
-                pendingAmount: minorToDecimal(pendingAmount)
+
+                pendingAmount: minorToDecimal(
+                    pendingAmount
+                ),
+
+                // Số đơn hàng, không phải số tiền
+                pendingOrders: Number(
+                    stats.pending_orders || 0
+                ),
+
+                approvedOrders: Number(
+                    stats.approved_orders || 0
+                )
             },
 
             pagination: {
@@ -1053,6 +1214,7 @@ router.get("/commissions", async (req, res) => {
         return handleError(res, error);
     }
 });
+
 
 module.exports = router;
 
