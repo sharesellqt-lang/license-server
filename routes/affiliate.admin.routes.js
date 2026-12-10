@@ -3687,6 +3687,7 @@ function normalizeBatchOrderIds(value) {
     return ids;
 }
 
+
 async function buildCreditBatchPreview(orderIds) {
     const results = [];
     const eligibleOrders = [];
@@ -3706,36 +3707,56 @@ async function buildCreditBatchPreview(orderIds) {
             }
 
             const [existingCommissionRows] = await db.execute(
-    `SELECT id, reward_transaction_id
-     FROM affiliate_commissions
-     WHERE order_id = ?
-       AND status = 'confirmed'
-       AND reward_transaction_id IS NOT NULL
-     ORDER BY id DESC
-     LIMIT 1`,
-    [orderId]
-);
+                `SELECT id, reward_transaction_id
+                 FROM affiliate_commissions
+                 WHERE order_id = ?
+                   AND status = 'confirmed'
+                   AND reward_transaction_id IS NOT NULL
+                 ORDER BY id DESC LIMIT 1`,
+                [orderId]
+            );
 
-if (existingCommissionRows.length) {
-    results.push({
-        orderId,
-        eligible: false,
-        reasons: ["AFFILIATE_ORDER_COMMISSION_ALREADY_ISSUED"],
-        commissionId: existingCommissionRows[0].id,
-        rewardTransactionId:
-            existingCommissionRows[0].reward_transaction_id
-    });
-    continue;
-}
+            if (existingCommissionRows.length) {
+                results.push({
+                    orderId,
+                    eligible: false,
+                    reasons: ["AFFILIATE_ORDER_COMMISSION_ALREADY_ISSUED"],
+                    commissionId: existingCommissionRows[0].id,
+                    rewardTransactionId:
+                        existingCommissionRows[0].reward_transaction_id
+                });
+                continue;
+            }
 
             const order = context.order;
-            const amountMinor = creditsToMinor(order.payout);
+            const settlement = context.settlement;
+
+            if (
+                !settlement ||
+                !settlement.settlementItemId ||
+                settlement.actualPaymentConfirmed !== true
+            ) {
+                results.push({
+                    orderId,
+                    eligible: false,
+                    reasons: ["AFFILIATE_ORDER_SETTLEMENT_NOT_CONFIRMED"]
+                });
+                continue;
+            }
+
+            // Credits phải lấy từ Net allocation của Settlement Item.
+            // Không sử dụng order.payout vì đây là Gross tham chiếu.
+            const amountMinor = creditsToMinor(
+                settlement.allocatedNetAmount
+            );
 
             if (amountMinor <= 0n) {
                 results.push({
                     orderId,
                     eligible: false,
-                    reasons: ["INVALID_AFFILIATE_PAYOUT"]
+                    reasons: [
+                        "AFFILIATE_ORDER_SETTLEMENT_ITEM_AMOUNT_INVALID"
+                    ]
                 });
                 continue;
             }
@@ -3745,9 +3766,9 @@ if (existingCommissionRows.length) {
                 userId: Number(order.attributed_user_id),
                 networkCode: order.network_code,
                 productName: order.product_name,
-                paymentAdviceId: order.payment_advice_id,
-                settlementId: String(context.settlement.id),
-                payout: String(order.payout),
+                paymentAdviceId: settlement.paymentAdviceId,
+                settlementId: String(settlement.id),
+                settlementItemId: String(settlement.settlementItemId),
                 creditsAmount: creditsFromMinor(amountMinor)
             };
 
@@ -3763,7 +3784,9 @@ if (existingCommissionRows.length) {
             results.push({
                 orderId,
                 eligible: false,
-                reasons: [error.message || "CREDIT_BATCH_PREVIEW_FAILED"]
+                reasons: [
+                    error.message || "CREDIT_BATCH_PREVIEW_FAILED"
+                ]
             });
         }
     }
@@ -3885,11 +3908,13 @@ router.post(
                         item.orderId,
                         item.userId,
                         item.creditsAmount,
-                        JSON.stringify({
+                       JSON.stringify({
                             networkCode: item.networkCode,
                             productName: item.productName,
                             paymentAdviceId: item.paymentAdviceId,
-                            settlementId: item.settlementId
+                            settlementId: item.settlementId,
+                            settlementItemId: item.settlementItemId,
+                            creditsSource: "settlement_item_net"
                         })
                     ]
                 );
@@ -4333,9 +4358,29 @@ if (!claimRows.affectedRows) {
                         throw new Error("CREDIT_BATCH_USER_MISMATCH");
                     }
 
+                    const currentNetAllocation =
+                        context.settlement?.allocatedNetAmount;
+
+                    let batchMetadata = {};
+
+                    try {
+                        batchMetadata = typeof item.metadata === "object"
+                            ? item.metadata || {}
+                            : JSON.parse(item.metadata || "{}");
+                    } catch {
+                        throw new Error("CREDIT_BATCH_METADATA_INVALID");
+                    }
+
                     if (
-                        creditsToMinor(context.order.payout) !==
-                        creditsToMinor(item.credits_amount)
+                        !context.settlement ||
+                        !context.settlement.settlementItemId ||
+                        String(context.settlement.settlementItemId) !==
+                            String(batchMetadata.settlementItemId) ||
+                        String(context.settlement.id) !==
+                            String(batchMetadata.settlementId) ||
+                        batchMetadata.creditsSource !== "settlement_item_net" ||
+                        creditsToMinor(currentNetAllocation) !==
+                            creditsToMinor(item.credits_amount)
                     ) {
                         throw new Error("CREDIT_BATCH_AMOUNT_CHANGED");
                     }
