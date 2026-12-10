@@ -4255,7 +4255,7 @@ const [claimRows] = await conn.execute(
          updated_at = NOW()
      WHERE id = ?
        AND batch_id = ?
-       AND status IN ('pending', 'processing')`,
+       AND status IN ('pending', 'processing', 'failed')`,
     [itemId, batchId]
 );
 
