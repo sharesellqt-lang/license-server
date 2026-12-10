@@ -479,6 +479,7 @@ router.post(
    Chỉ lấy đơn hàng thuộc link của thành viên đăng nhập.
 ===================================================== */
 
+
 router.get("/orders", async (req, res) => {
     try {
         const userId = getAuthenticatedUserId(req);
@@ -509,6 +510,11 @@ router.get("/orders", async (req, res) => {
 
         const search = optionalText(req.query.search);
 
+        // =====================================================
+        // BASE CONDITIONS
+        // Chỉ lấy đơn hàng được ghi nhận từ link của Member.
+        // =====================================================
+
         const baseConditions = [
             `EXISTS (
                 SELECT 1
@@ -524,6 +530,10 @@ router.get("/orders", async (req, res) => {
             baseConditions.push("o.network_id = ?");
             baseParams.push(networkId);
         }
+
+        // =====================================================
+        // FILTER CONDITIONS
+        // =====================================================
 
         const conditions = [...baseConditions];
         const params = [...baseParams];
@@ -553,11 +563,22 @@ router.get("/orders", async (req, res) => {
             )`);
 
             const keyword = `%${search}%`;
-            params.push(keyword, keyword, keyword, keyword, keyword);
+
+            params.push(
+                keyword,
+                keyword,
+                keyword,
+                keyword,
+                keyword
+            );
         }
 
         const where = `WHERE ${conditions.join(" AND ")}`;
         const baseWhere = `WHERE ${baseConditions.join(" AND ")}`;
+
+        // =====================================================
+        // ORDER LIST
+        // =====================================================
 
         const [rows] = await db.execute(
             `SELECT
@@ -596,6 +617,11 @@ router.get("/orders", async (req, res) => {
             [...params, limit, offset]
         );
 
+        // =====================================================
+        // FILTERED COUNT
+        // Tổng số đơn theo bộ lọc hiện tại.
+        // =====================================================
+
         const [countRows] = await db.execute(
             `SELECT COUNT(*) AS total
              FROM affiliate_orders o
@@ -603,65 +629,122 @@ router.get("/orders", async (req, res) => {
             params
         );
 
+        // =====================================================
+        // ORDER STATISTICS
+        // Thống kê toàn bộ đơn hàng của Member.
+        // Không phụ thuộc search/status filter/page.
+        // Có áp dụng networkId nếu Member chọn mạng.
+        // =====================================================
+
         const [statsRows] = await db.execute(
             `SELECT
                 COUNT(*) AS total_orders,
-                SUM(CASE
-                    WHEN LOWER(COALESCE(o.order_status, '')) IN
-                        ('approved', 'confirmed', 'completed', 'delivered', 'paid')
-                    THEN 1 ELSE 0
-                END) AS valid_orders,
-                SUM(COALESCE(o.order_amount, 0)) AS total_order_amount,
-                SUM(COALESCE(o.payout, 0)) AS total_payout
+
+                SUM(
+                    CASE
+                        WHEN LOWER(
+                            COALESCE(o.attribution_status, '')
+                        ) = 'pending'
+                        THEN 1
+                        ELSE 0
+                    END
+                ) AS pending_orders,
+
+                SUM(
+                    CASE
+                        WHEN LOWER(
+                            COALESCE(o.attribution_status, '')
+                        ) IN ('matched', 'verified')
+                        THEN 1
+                        ELSE 0
+                    END
+                ) AS matched_orders
+
              FROM affiliate_orders o
              ${baseWhere}`,
             baseParams
         );
 
+        // =====================================================
+        // ORDER STATISTICS BY CURRENCY
+        // Không cộng gộp các loại tiền tệ khác nhau.
+        // =====================================================
+
         const [currencyRows] = await db.execute(
             `SELECT
-                COALESCE(o.currency, 'VND') AS currency,
+                COALESCE(
+                    NULLIF(TRIM(o.currency), ''),
+                    'VND'
+                ) AS currency,
+
                 COUNT(*) AS order_count,
-                SUM(COALESCE(o.order_amount, 0)) AS order_amount,
-                SUM(COALESCE(o.payout, 0)) AS payout
+
+                SUM(
+                    COALESCE(o.order_amount, 0)
+                ) AS total_order_amount,
+
+                SUM(
+                    COALESCE(o.payout, 0)
+                ) AS total_payout
+
              FROM affiliate_orders o
              ${baseWhere}
-             GROUP BY COALESCE(o.currency, 'VND')
+
+             GROUP BY COALESCE(
+                NULLIF(TRIM(o.currency), ''),
+                'VND'
+             )
+
              ORDER BY currency`,
             baseParams
         );
 
+        // =====================================================
+        // NORMALIZE STATISTICS
+        // =====================================================
+
         const total = Number(countRows[0]?.total || 0);
         const stats = statsRows[0] || {};
 
+        // =====================================================
+        // RESPONSE
+        // =====================================================
+
         return res.json({
             success: true,
+
             orders: rows,
-       stats: {
-            totalOrders: Number(stats.total_orders || 0),
-            validOrders: Number(stats.valid_orders || 0),
 
-            totalOrderAmount: minorToDecimal(
-                decimalToMinor(stats.total_order_amount)
-            ),
-
-            totalPayout: minorToDecimal(
-                decimalToMinor(stats.total_payout)
-            ),
-
-            byCurrency: currencyRows.map(row => ({
-                currency: row.currency,
-                orderCount: Number(row.order_count || 0),
-
-                orderAmount: minorToDecimal(
-                    decimalToMinor(row.order_amount)
+            stats: {
+                totalOrders: Number(
+                    stats.total_orders || 0
                 ),
 
-                payout: minorToDecimal(
-                    decimalToMinor(row.payout)
-                )
-            }))
-             },
+                pendingOrders: Number(
+                    stats.pending_orders || 0
+                ),
+
+                matchedOrders: Number(
+                    stats.matched_orders || 0
+                ),
+
+                byCurrency: currencyRows.map(row => ({
+                    currency: row.currency,
+
+                    orderCount: Number(
+                        row.order_count || 0
+                    ),
+
+                    totalOrderAmount: minorToDecimal(
+                        decimalToMinor(row.total_order_amount)
+                    ),
+
+                    totalPayout: minorToDecimal(
+                        decimalToMinor(row.total_payout)
+                    )
+                }))
+            },
+
             pagination: {
                 page,
                 limit,
