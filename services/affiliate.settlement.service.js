@@ -1963,7 +1963,8 @@ async function reconcileSettlementOrders(options = {}) {
                         click_code,
                         tracking_sub_id,
                         user_id,
-                        network_id
+                        network_id,
+                        attribution_status
                      FROM affiliate_clicks
                      WHERE network_id = ?
                        AND (
@@ -1995,7 +1996,11 @@ async function reconcileSettlementOrders(options = {}) {
                     ) {
                         row.click_match_status = "click_id_conflict";
                         clickConflictCount++;
-                    } else if (!click.user_id) {
+                    } 
+                    else if (click.attribution_status === "unmatched") {
+                        row.click_match_status = "click_unmatched";
+                        clickConflictCount++;
+                    }else if (!click.user_id) {
                         row.click_match_status = "user_missing";
                         clickMissingCount++;
                     } else if (
@@ -2042,7 +2047,32 @@ async function reconcileSettlementOrders(options = {}) {
                         }
 
                         if (row.click_match_status === "matched") {
-                            clickMatchedCount++;
+                            const [clickUpdate] = await conn.execute(
+                                `UPDATE affiliate_clicks
+                                SET attribution_status = CASE
+                                    WHEN attribution_status = 'verified' THEN 'verified'
+                                    ELSE 'matched'
+                                END
+                                WHERE id = ?
+                                AND network_id = ?
+                                AND user_id = ?
+                                AND attribution_status IN ('pending', 'matched', 'verified')`,
+                                [
+                                    click.id,
+                                    row.order_network_id,
+                                    click.user_id
+                                ]
+                            );
+
+                            if (Number(clickUpdate.affectedRows || 0) === 0) {
+                                row.click_match_status = "click_status_conflict";
+                                row.resolved_click_id = null;
+                                row.click_user_id = null;
+                                row.click_network_id = null;
+                                clickConflictCount++;
+                            } else {
+                                clickMatchedCount++;
+                            }
                         }
                     }
                 }
@@ -3718,7 +3748,8 @@ async function confirmSettlement(settlementId, payload = {}, actorId) {
                     click_code,
                     tracking_sub_id,
                     user_id,
-                    network_id
+                    network_id,
+                    attribution_status
 
                  FROM affiliate_clicks
 

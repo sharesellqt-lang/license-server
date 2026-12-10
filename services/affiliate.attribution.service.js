@@ -604,6 +604,26 @@ async function matchOrderToClick(
         );
 
         // -------------------------------------------------
+        // 12.1. UPDATE CLICK ATTRIBUTION
+        // -------------------------------------------------
+
+        await connection.execute(
+            `UPDATE affiliate_clicks
+            SET attribution_status = 'verified'
+            WHERE id = ?
+            AND user_id = ?
+            AND product_id = ?
+            AND network_id = ?
+            AND attribution_status IN ('pending', 'matched', 'verified')`,
+            [
+                click.id,
+                click.user_id,
+                click.product_id,
+                click.network_id
+            ]
+        );
+
+        // -------------------------------------------------
         // 13. AUDIT
         // -------------------------------------------------
 
