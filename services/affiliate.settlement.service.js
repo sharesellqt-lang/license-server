@@ -1777,15 +1777,6 @@ async function reconcileSettlementOrders(options = {}) {
                 groupErrors.push("ORDER_GROSS_TOTAL_MISMATCH");
             }
 
-            // Net không được lớn hơn Gross.
-            if (
-                reportedGrossMinor !== null &&
-                adviceNetMinor !== null &&
-                adviceNetMinor > reportedGrossMinor
-            ) {
-                groupErrors.push("ADVICE_NET_EXCEEDS_BILL_GROSS");
-            }
-
             const uniqueGroupErrors = [
                 ...new Set(groupErrors)
             ];
@@ -4092,7 +4083,7 @@ async function confirmOrderPayment(orderId, payload = {}, actorId) {
             !order.click_id ||
             !order.attributed_click_id ||
             !order.attributed_user_id ||
-            normalizeStatus(order.attribution_status) !== "verified" ||
+            normalizeStatus(order.attribution_status) !== "matched"||
             String(order.click_network_id) !== String(order.network_id)
         ) {
             throw new Error(
