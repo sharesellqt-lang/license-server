@@ -4789,6 +4789,7 @@ async function getOrderPaymentReview(options = {}) {
             o.payment_bill_period,
             o.currency,
             o.payout,
+            o.adjustment,
             o.validity,
             o.returned_time,
 
@@ -5224,7 +5225,7 @@ async function getOrderPaymentReview(options = {}) {
             payout: row.payout,
 
             // Thuế/khấu trừ: chưa có nguồn dữ liệu riêng.
-            taxAmount: null,
+            taxAmount: row.adjustment,
 
             // Net được phân bổ chính xác cho Order.
             allocatedNetAmount: row.item_amount,

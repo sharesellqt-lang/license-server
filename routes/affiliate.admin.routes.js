@@ -3578,7 +3578,7 @@ router.get(
                 ["paymentStatus", "Conversion Payment Status"],
 
                 ["payout", "Payout Gross"],
-                ["taxAmount", "Tax / Withholding"],
+                ["taxAmount", "Adjustment / Withholding"],
                 ["allocatedNetAmount", "Credits Net"],
                 ["adviceFinalAmount", "Payment Advice Final Amount"],
                 ["currency", "Currency"],
