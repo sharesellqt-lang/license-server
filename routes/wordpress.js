@@ -181,10 +181,8 @@ router.get(
 /* =========================================================
    USER: GET POSTS BY PLAN
 ========================================================= */
-
 router.get(
     "/wp-posts",
-    auth,
     async (req, res) => {
 
         try {
@@ -216,13 +214,9 @@ router.get(
     }
 );
 
-/* =========================================================
-   USER: GET SINGLE POST WITH ACCESS CHECK
-========================================================= */
-
+// USER: GET SINGLE POST WITH ACCESS CHECK
 router.get(
     "/wp-posts/:id",
-    auth,
     async (req, res) => {
 
         try {
