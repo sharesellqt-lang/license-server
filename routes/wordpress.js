@@ -286,6 +286,72 @@ router.get(
 );
 
 /* =========================================================
+   USER: GET CATEGORIES BY PERMISSION
+========================================================= */
+
+router.get(
+    "/wp-categories",
+    auth,
+    async (req, res) => {
+
+        try {
+
+            const response = await fetch(
+                `${WP_API_URL}/categories?per_page=100`
+            );
+
+            if (!response.ok) {
+                throw new Error(
+                    `WORDPRESS CATEGORY ERROR: ${response.status}`
+                );
+            }
+
+            const categories = await response.json();
+
+            if (!Array.isArray(categories)) {
+                throw new Error(
+                    "INVALID WORDPRESS CATEGORY RESPONSE"
+                );
+            }
+
+            const access = getDocsUserAccess(req);
+
+            // Admin được nhìn thấy tất cả danh mục
+            if (access.isAdmin) {
+                return res.json(categories);
+            }
+
+            // FREE / PRO / VIP không nhìn thấy Admin Only
+            const allowedCategories = categories.filter(category => {
+
+                const slug = String(category.slug || "")
+                    .toLowerCase()
+                    .trim();
+
+                return ![
+                    "admin-only",
+                    "admin_only"
+                ].includes(slug);
+
+            });
+
+            return res.json(allowedCategories);
+
+        } catch (error) {
+
+            console.error(
+                "WP CATEGORIES ERROR:",
+                error
+            );
+
+            return res.status(502).json({
+                error: "WORDPRESS_CATEGORY_API_ERROR"
+            });
+        }
+    }
+);
+
+/* =========================================================
    EXPORT ROUTER
 ========================================================= */
 
