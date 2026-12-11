@@ -178,9 +178,12 @@ router.get(
     }
 );
 
+
 /* =========================================================
-   USER: GET POSTS BY PLAN
+   USER: GET ALL VISIBLE POSTS
+   CONTENT ACCESS IS CHECKED BY /wp-posts/:id
 ========================================================= */
+
 router.get(
     "/wp-posts",
     auth,
@@ -195,11 +198,31 @@ router.get(
                 getDocsCategoryMap()
             ]);
 
-            const allowedPosts = posts.filter(post =>
-                canViewDocsPost(post, categoryMap, access)
-            );
+            // ADMIN: nhìn thấy tất cả
+            if (access.isAdmin) {
+                return res.json(posts);
+            }
 
-            return res.json(allowedPosts);
+            // Người dùng thường:
+            // - Nhìn thấy bài FREE
+            // - Nhìn thấy bài PRO
+            // - Nhìn thấy bài VIP
+            // - Không nhìn thấy bài ADMIN ONLY
+            const visiblePosts = posts.filter(post => {
+
+                const slugs = getDocsPostSlugs(
+                    post,
+                    categoryMap
+                );
+
+                return !(
+                    slugs.includes("admin-only") ||
+                    slugs.includes("admin_only")
+                );
+
+            });
+
+            return res.json(visiblePosts);
 
         } catch (error) {
 
