@@ -1,8 +1,15 @@
+"use strict";
 
 /* =========================================================
    WORDPRESS DOCS API
    ACCESS CONTROL: FREE / PRO / VIP / ADMIN
 ========================================================= */
+
+const express = require("express");
+const router = express.Router();
+
+const auth = require("../middleware/auth");
+const requireAdmin = require("../middleware/requireAdmin");
 
 const WP_API_URL = "https://sharesell.net/wp-json/wp/v2";
 
@@ -281,3 +288,9 @@ router.get(
         }
     }
 );
+
+/* =========================================================
+   EXPORT ROUTER
+========================================================= */
+
+module.exports = router;
