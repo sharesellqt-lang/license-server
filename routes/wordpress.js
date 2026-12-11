@@ -129,24 +129,43 @@ function canViewDocsPost(post, categoryMap, access) {
 
 async function fetchDocsPosts() {
 
-    const response = await fetch(
-        `${WP_API_URL}/posts?per_page=100`
-    );
+    const allPosts = [];
+    let page = 1;
+    let totalPages = 1;
 
-    if (!response.ok) {
-        throw new Error(
-            `WORDPRESS POSTS ERROR: ${response.status}`
+    do {
+
+        const response = await fetch(
+            `${WP_API_URL}/posts?per_page=100&page=${page}`
         );
-    }
 
-    const posts = await response.json();
+        if (!response.ok) {
+            throw new Error(
+                `WORDPRESS POSTS ERROR: ${response.status}, PAGE: ${page}`
+            );
+        }
 
-    if (!Array.isArray(posts)) {
-        throw new Error("INVALID WORDPRESS POSTS RESPONSE");
-    }
+        const posts = await response.json();
 
-    return posts;
+        if (!Array.isArray(posts)) {
+            throw new Error("INVALID WORDPRESS POSTS RESPONSE");
+        }
+
+        allPosts.push(...posts);
+
+        totalPages = Number(
+            response.headers.get("X-WP-TotalPages") || 1
+        );
+
+        page++;
+
+    } while (page <= totalPages);
+
+    console.log("DOCS TOTAL POSTS:", allPosts.length);
+
+    return allPosts;
 }
+
 
 /* =========================================================
    ADMIN: GET ALL POSTS
