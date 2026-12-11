@@ -351,6 +351,13 @@ router.get(
     }
 );
 
+router.get("/wp-access", auth, (req, res) => {
+  res.json({
+    plan: req.user.plan,
+    isAdmin: req.user.isAdmin === true
+  });
+});
+
 /* =========================================================
    EXPORT ROUTER
 ========================================================= */
