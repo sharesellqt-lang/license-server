@@ -2591,6 +2591,7 @@ async function getSettlementOrderItems(settlementId, options = {}) {
 }
 
 
+
 async function getUnlinkedSettlementOrders(options = {}) {
     const page = Math.max(
         1,
@@ -2614,16 +2615,95 @@ async function getUnlinkedSettlementOrders(options = {}) {
         params.push(networkCode.toLowerCase());
     }
 
-    conditions.push(`(
-        o.payment_advice_id IS NULL
-        OR TRIM(o.payment_advice_id) = ''
-        OR s.id IS NULL
-        OR si.id IS NULL
-        OR si.reconciliation_status IN ('unmatched', 'conflict')
-        OR UPPER(TRIM(o.currency)) <> UPPER(TRIM(s.currency))
-    )`);
+    // ================================================
+    // DUPLICATE DETECTION
+    // ================================================
+
+    const duplicateSettlementCondition = `(
+        SELECT COUNT(*)
+        FROM affiliate_settlements s2
+        WHERE s2.network_id = o.network_id
+          AND s2.payment_advice_id = o.payment_advice_id
+    ) > 1`;
+
+    const duplicateSettlementItemCondition = `(
+        SELECT COUNT(*)
+        FROM affiliate_settlement_items si2
+        WHERE si2.settlement_id = s.id
+          AND si2.order_id = o.id
+    ) > 1`;
+
+    // ================================================
+    // CURRENCY VALIDATION
+    // ================================================
+
+    const currencyMissingCondition = `(
+        o.currency IS NULL
+        OR TRIM(o.currency) = ''
+        OR s.currency IS NULL
+        OR TRIM(s.currency) = ''
+    )`;
+
+    const currencyMismatchCondition = `(
+        UPPER(TRIM(o.currency))
+        <> UPPER(TRIM(s.currency))
+    )`;
+
+    // ================================================
+    // UNRESOLVED REASON
+    // Thứ tự CASE xác định nguyên nhân ưu tiên.
+    // Mỗi Order chỉ có một unresolved_reason.
+    // ================================================
+
+    const unresolvedReasonSql = `
+        CASE
+            WHEN o.payment_advice_id IS NULL
+              OR TRIM(o.payment_advice_id) = ''
+                THEN 'PAYMENT_ADVICE_ID_MISSING'
+
+            WHEN s.id IS NULL
+                THEN 'SETTLEMENT_NOT_FOUND'
+
+            WHEN ${duplicateSettlementCondition}
+                THEN 'DUPLICATE_SETTLEMENT'
+
+            WHEN ${duplicateSettlementItemCondition}
+                THEN 'DUPLICATE_SETTLEMENT_ITEM'
+
+            WHEN ${currencyMissingCondition}
+                THEN 'CURRENCY_MISSING'
+
+            WHEN ${currencyMismatchCondition}
+                THEN 'CURRENCY_MISMATCH'
+
+            WHEN si.id IS NULL
+                THEN 'SETTLEMENT_ITEM_NOT_CREATED'
+
+            WHEN si.reconciliation_status = 'conflict'
+                THEN 'SETTLEMENT_ITEM_CONFLICT'
+
+            WHEN si.reconciliation_status = 'unmatched'
+                THEN 'SETTLEMENT_ITEM_UNMATCHED'
+
+            ELSE 'UNKNOWN'
+        END
+    `;
+
+    // ================================================
+    // UNLINKED CONDITIONS
+    // ================================================
+
+    conditions.push(
+        `(${unresolvedReasonSql}) <> 'UNKNOWN'`
+    );
 
     const where = `WHERE ${conditions.join(" AND ")}`;
+
+    // ================================================
+    // COMMON JOINS
+    // Chỉ chọn Settlement và Item mới nhất.
+    // Các trường hợp trùng được phát hiện riêng.
+    // ================================================
 
     const joins = `
         FROM affiliate_orders o
@@ -2654,6 +2734,10 @@ async function getUnlinkedSettlementOrders(options = {}) {
         LEFT JOIN affiliate_clicks ac
             ON ac.id = o.click_id
     `;
+
+    // ================================================
+    // ORDER LIST
+    // ================================================
 
     const [rows] = await db.execute(
         `SELECT
@@ -2694,29 +2778,21 @@ async function getUnlinkedSettlementOrders(options = {}) {
             si.amount AS allocated_net_amount,
             si.reconciliation_status,
 
-            CASE
-                WHEN o.payment_advice_id IS NULL
-                  OR TRIM(o.payment_advice_id) = ''
-                    THEN 'PAYMENT_ADVICE_ID_MISSING'
+            (
+                SELECT COUNT(*)
+                FROM affiliate_settlements s2
+                WHERE s2.network_id = o.network_id
+                  AND s2.payment_advice_id = o.payment_advice_id
+            ) AS duplicate_settlement_count,
 
-                WHEN s.id IS NULL
-                    THEN 'SETTLEMENT_NOT_FOUND'
+            (
+                SELECT COUNT(*)
+                FROM affiliate_settlement_items si2
+                WHERE si2.settlement_id = s.id
+                  AND si2.order_id = o.id
+            ) AS duplicate_settlement_item_count,
 
-                WHEN UPPER(TRIM(o.currency))
-                   <> UPPER(TRIM(s.currency))
-                    THEN 'CURRENCY_MISMATCH'
-
-                WHEN si.id IS NULL
-                    THEN 'SETTLEMENT_ITEM_NOT_CREATED'
-
-                WHEN si.reconciliation_status = 'conflict'
-                    THEN 'SETTLEMENT_ITEM_CONFLICT'
-
-                WHEN si.reconciliation_status = 'unmatched'
-                    THEN 'SETTLEMENT_ITEM_UNMATCHED'
-
-                ELSE 'UNKNOWN'
-            END AS unresolved_reason
+            (${unresolvedReasonSql}) AS unresolved_reason
 
         ${joins}
         ${where}
@@ -2726,46 +2802,73 @@ async function getUnlinkedSettlementOrders(options = {}) {
         [...params, limit, offset]
     );
 
+    // ================================================
+    // TOTAL COUNT
+    // ================================================
+
     const [countRows] = await db.execute(
-        `SELECT COUNT(*) AS total
+        `SELECT
+            COUNT(DISTINCT o.id) AS total
+
          ${joins}
          ${where}`,
         params
     );
 
+    // ================================================
+    // STATISTICS
+    // Mỗi Order chỉ thuộc một nhóm nguyên nhân ưu tiên.
+    // Các nhóm này không chồng lấn.
+    // ================================================
+
     const [statRows] = await db.execute(
         `SELECT
-            COUNT(*) AS total,
+            COUNT(DISTINCT o.id) AS total,
 
             COALESCE(SUM(
-                o.payment_advice_id IS NULL
-                OR TRIM(o.payment_advice_id) = ''
+                (${unresolvedReasonSql})
+                = 'PAYMENT_ADVICE_ID_MISSING'
             ), 0) AS missingAdviceId,
 
             COALESCE(SUM(
-                o.payment_advice_id IS NOT NULL
-                AND TRIM(o.payment_advice_id) <> ''
-                AND s.id IS NULL
+                (${unresolvedReasonSql})
+                = 'SETTLEMENT_NOT_FOUND'
             ), 0) AS settlementNotFound,
 
             COALESCE(SUM(
-                s.id IS NOT NULL
-                AND si.id IS NULL
+                (${unresolvedReasonSql})
+                = 'DUPLICATE_SETTLEMENT'
+            ), 0) AS duplicateSettlement,
+
+            COALESCE(SUM(
+                (${unresolvedReasonSql})
+                = 'DUPLICATE_SETTLEMENT_ITEM'
+            ), 0) AS duplicateSettlementItem,
+
+            COALESCE(SUM(
+                (${unresolvedReasonSql})
+                = 'CURRENCY_MISSING'
+            ), 0) AS currencyMissing,
+
+            COALESCE(SUM(
+                (${unresolvedReasonSql})
+                = 'CURRENCY_MISMATCH'
+            ), 0) AS currencyMismatch,
+
+            COALESCE(SUM(
+                (${unresolvedReasonSql})
+                = 'SETTLEMENT_ITEM_NOT_CREATED'
             ), 0) AS settlementItemNotCreated,
 
             COALESCE(SUM(
-                si.reconciliation_status = 'conflict'
+                (${unresolvedReasonSql})
+                = 'SETTLEMENT_ITEM_CONFLICT'
             ), 0) AS settlementItemConflict,
 
             COALESCE(SUM(
-                si.reconciliation_status = 'unmatched'
-            ), 0) AS settlementItemUnmatched,
-
-            COALESCE(SUM(
-                s.id IS NOT NULL
-                AND UPPER(TRIM(o.currency))
-                    <> UPPER(TRIM(s.currency))
-            ), 0) AS currencyMismatch
+                (${unresolvedReasonSql})
+                = 'SETTLEMENT_ITEM_UNMATCHED'
+            ), 0) AS settlementItemUnmatched
 
         ${joins}
         ${where}`,
@@ -2792,6 +2895,14 @@ async function getUnlinkedSettlementOrders(options = {}) {
                 stats.settlementNotFound || 0
             ),
 
+            duplicateSettlement: Number(
+                stats.duplicateSettlement || 0
+            ),
+
+            duplicateSettlementItem: Number(
+                stats.duplicateSettlementItem || 0
+            ),
+
             settlementItemNotCreated: Number(
                 stats.settlementItemNotCreated || 0
             ),
@@ -2802,6 +2913,10 @@ async function getUnlinkedSettlementOrders(options = {}) {
 
             settlementItemUnmatched: Number(
                 stats.settlementItemUnmatched || 0
+            ),
+
+            currencyMissing: Number(
+                stats.currencyMissing || 0
             ),
 
             currencyMismatch: Number(
@@ -2818,8 +2933,11 @@ async function getUnlinkedSettlementOrders(options = {}) {
     };
 }
 
+
+
 async function getSettlementOrderStatistics(options = {}) {
     const networkCode = normalizeText(options.networkCode);
+
     const params = [];
     let networkCondition = "";
 
@@ -2828,40 +2946,152 @@ async function getSettlementOrderStatistics(options = {}) {
         params.push(networkCode.toLowerCase());
     }
 
+    // ================================================
+    // SETTLEMENT ITEM STATISTICS
+    // ================================================
+
     const [itemRows] = await db.execute(
         `SELECT
             COUNT(*) AS totalItems,
-            COALESCE(SUM(si.reconciliation_status = 'matched'), 0) AS matchedItems,
-            COALESCE(SUM(si.reconciliation_status = 'pending'), 0) AS pendingItems,
-            COALESCE(SUM(si.reconciliation_status = 'unmatched'), 0) AS unmatchedItems,
-            COALESCE(SUM(si.reconciliation_status = 'conflict'), 0) AS conflictItems
+
+            COALESCE(SUM(
+                si.reconciliation_status = 'matched'
+            ), 0) AS matchedItems,
+
+            COALESCE(SUM(
+                si.reconciliation_status = 'pending'
+            ), 0) AS pendingItems,
+
+            COALESCE(SUM(
+                si.reconciliation_status = 'unmatched'
+            ), 0) AS unmatchedItems,
+
+            COALESCE(SUM(
+                si.reconciliation_status = 'conflict'
+            ), 0) AS conflictItems
+
          FROM affiliate_settlement_items si
-         JOIN affiliate_settlements s ON s.id = si.settlement_id
-         JOIN affiliate_networks n ON n.id = s.network_id
+
+         JOIN affiliate_settlements s
+            ON s.id = si.settlement_id
+
+         JOIN affiliate_networks n
+            ON n.id = s.network_id
+
          ${networkCondition}`,
         params
     );
 
-const [unlinkedRows] = await db.execute(
-    `SELECT COUNT(*) AS total
-     FROM affiliate_orders o
-     JOIN affiliate_networks n
-        ON n.id = o.network_id
-     LEFT JOIN affiliate_settlements s
-        ON s.network_id = o.network_id
-       AND s.payment_advice_id = o.payment_advice_id
-     LEFT JOIN affiliate_settlement_items si
-        ON si.settlement_id = s.id
-       AND si.order_id = o.id
-     WHERE (
-        o.payment_advice_id IS NULL
-        OR TRIM(o.payment_advice_id) = ''
-        OR s.id IS NULL
-        OR si.id IS NULL
-     )
-     ${networkCode ? "AND n.code = ?" : ""}`,
-    networkCode ? [networkCode.toLowerCase()] : []
-);
+    // ================================================
+    // UNLINKED ORDER STATISTICS
+    // Đồng bộ điều kiện với getUnlinkedSettlementOrders().
+    // Một Order chỉ được đếm một lần.
+    // ================================================
+
+    const unlinkedParams = [];
+
+    const unlinkedNetworkCondition = networkCode
+        ? "AND n.code = ?"
+        : "";
+
+    if (networkCode) {
+        unlinkedParams.push(networkCode.toLowerCase());
+    }
+
+    const duplicateSettlementCondition = `(
+        SELECT COUNT(*)
+        FROM affiliate_settlements ds
+        WHERE ds.network_id = o.network_id
+          AND ds.payment_advice_id = o.payment_advice_id
+    ) > 1`;
+
+    const duplicateSettlementItemCondition = `(
+        SELECT COUNT(*)
+        FROM affiliate_settlement_items dsi
+        WHERE dsi.settlement_id = s.id
+          AND dsi.order_id = o.id
+    ) > 1`;
+
+    const currencyMissingCondition = `(
+        o.currency IS NULL
+        OR TRIM(o.currency) = ''
+        OR s.currency IS NULL
+        OR TRIM(s.currency) = ''
+    )`;
+
+    const currencyMismatchCondition = `(
+        UPPER(TRIM(o.currency))
+        <> UPPER(TRIM(s.currency))
+    )`;
+
+    const unresolvedReasonSql = `
+        CASE
+            WHEN o.payment_advice_id IS NULL
+              OR TRIM(o.payment_advice_id) = ''
+                THEN 'PAYMENT_ADVICE_ID_MISSING'
+
+            WHEN s.id IS NULL
+                THEN 'SETTLEMENT_NOT_FOUND'
+
+            WHEN ${duplicateSettlementCondition}
+                THEN 'DUPLICATE_SETTLEMENT'
+
+            WHEN ${duplicateSettlementItemCondition}
+                THEN 'DUPLICATE_SETTLEMENT_ITEM'
+
+            WHEN ${currencyMissingCondition}
+                THEN 'CURRENCY_MISSING'
+
+            WHEN ${currencyMismatchCondition}
+                THEN 'CURRENCY_MISMATCH'
+
+            WHEN si.id IS NULL
+                THEN 'SETTLEMENT_ITEM_NOT_CREATED'
+
+            WHEN si.reconciliation_status = 'conflict'
+                THEN 'SETTLEMENT_ITEM_CONFLICT'
+
+            WHEN si.reconciliation_status = 'unmatched'
+                THEN 'SETTLEMENT_ITEM_UNMATCHED'
+
+            ELSE 'UNKNOWN'
+        END
+    `;
+
+    const [unlinkedRows] = await db.execute(
+        `SELECT
+            COUNT(DISTINCT o.id) AS total
+
+         FROM affiliate_orders o
+
+         JOIN affiliate_networks n
+            ON n.id = o.network_id
+
+         LEFT JOIN affiliate_settlements s
+            ON s.id = (
+                SELECT s2.id
+                FROM affiliate_settlements s2
+                WHERE s2.network_id = o.network_id
+                  AND s2.payment_advice_id = o.payment_advice_id
+                ORDER BY s2.id DESC
+                LIMIT 1
+            )
+
+         LEFT JOIN affiliate_settlement_items si
+            ON si.id = (
+                SELECT si2.id
+                FROM affiliate_settlement_items si2
+                WHERE si2.settlement_id = s.id
+                  AND si2.order_id = o.id
+                ORDER BY si2.id DESC
+                LIMIT 1
+            )
+
+         WHERE (${unresolvedReasonSql}) <> 'UNKNOWN'
+
+         ${unlinkedNetworkCondition}`,
+        unlinkedParams
+    );
 
     const stats = itemRows[0] || {};
 
@@ -2871,7 +3101,11 @@ const [unlinkedRows] = await db.execute(
         pendingItems: Number(stats.pendingItems || 0),
         unmatchedItems: Number(stats.unmatchedItems || 0),
         conflictItems: Number(stats.conflictItems || 0),
-        unlinkedOrders: Number(unlinkedRows[0]?.total || 0),
+
+        unlinkedOrders: Number(
+            unlinkedRows[0]?.total || 0
+        ),
+
         actualPaymentConfirmed: false,
         affiliateCreditsIssued: false
     };
