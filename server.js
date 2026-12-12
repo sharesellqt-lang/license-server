@@ -90,6 +90,8 @@ app.use("/api/affiliate/admin/fashion", require("./routes/affiliate.fashion.admi
 app.use("/api/affiliate", require("./routes/affiliate.routes"));
 app.use("/api/affiliate/admin", require("./routes/affiliate.admin.routes"));
 app.use("/api/docs", require("./routes/wordpress"));
+app.use("/api/tools/admin/right-sidebar",require("./routes/tools.right-sidebar.admin.routes"));
+app.use("/api/tools/right-sidebar/public",require("./routes/tools.right-sidebar.public.routes"));
 app.use("/api/stock-data", require("./routes/stock-data.routes"));
 app.use("/api/marketplace/admin", require("./routes/marketplace.payout.admin.routes"));
 require("./services/affiliate.fashion.worker").start();
