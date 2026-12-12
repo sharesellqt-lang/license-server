@@ -20,8 +20,12 @@ const DOCS_PLAN_RANK = {
 };
 
 /* =====================================================
-   DOCS CATEGORY CACHE
+   DOCS CACHE
 ===================================================== */
+
+const DOCS_CATEGORY_CACHE_TTL = 10 * 60 * 1000;
+const DOCS_POSTS_CACHE_TTL = 5 * 60 * 1000;
+const DOCS_STALE_CACHE_TTL = 30 * 60 * 1000;
 
 let wpCategoriesCache = {
     data: null,
@@ -31,8 +35,13 @@ let wpCategoriesCache = {
 
 let wpCategoriesRequest = null;
 
-const WP_CATEGORIES_CACHE_TTL = 10 * 60 * 1000; // 10 phút
-const WP_CATEGORIES_STALE_TTL = 30 * 60 * 1000; // Dữ liệu cũ tối đa 30 phút
+let wpPostsCache = {
+    data: null,
+    expiresAt: 0,
+    staleUntil: 0
+};
+
+let wpPostsRequest = null;
 /* =========================================================
    GET USER ACCESS
 ========================================================= */
@@ -58,29 +67,145 @@ function getDocsUserAccess(req) {
 /* =========================================================
    FETCH WORDPRESS CATEGORY MAP
 ========================================================= */
+/* =====================================================
+   GET CACHED WORDPRESS CATEGORIES
+===================================================== */
+
+async function getDocsCategories() {
+
+    const now = Date.now();
+
+    // Cache còn hạn
+    if (
+        Array.isArray(wpCategoriesCache.data) &&
+        now < wpCategoriesCache.expiresAt
+    ) {
+        return wpCategoriesCache.data;
+    }
+
+    // Cache hết hạn nhưng vẫn còn dữ liệu cũ:
+    // Trả dữ liệu cũ ngay, đồng thời cập nhật nền.
+    if (
+        Array.isArray(wpCategoriesCache.data) &&
+        now < wpCategoriesCache.staleUntil
+    ) {
+
+        if (!wpCategoriesRequest) {
+
+            wpCategoriesRequest = (async () => {
+
+                try {
+
+                    const response = await fetch(
+                        `${WP_API_URL}/categories?per_page=100`
+                    );
+
+                    if (!response.ok) {
+                        throw new Error(
+                            `WORDPRESS CATEGORY ERROR: ${response.status}`
+                        );
+                    }
+
+                    const data = await response.json();
+
+                    if (!Array.isArray(data)) {
+                        throw new Error(
+                            "INVALID WORDPRESS CATEGORY RESPONSE"
+                        );
+                    }
+
+                    const fetchedAt = Date.now();
+
+                    wpCategoriesCache = {
+                        data,
+                        expiresAt: fetchedAt + DOCS_CATEGORY_CACHE_TTL,
+                        staleUntil: fetchedAt +
+                            DOCS_CATEGORY_CACHE_TTL +
+                            DOCS_STALE_CACHE_TTL
+                    };
+
+                } catch (error) {
+
+                    console.error(
+                        "DOCS CATEGORY CACHE REFRESH ERROR:",
+                        error
+                    );
+
+                } finally {
+
+                    wpCategoriesRequest = null;
+
+                }
+
+            })();
+
+        }
+
+        return wpCategoriesCache.data;
+    }
+
+    // Chưa có cache: bắt buộc tải WordPress
+    if (!wpCategoriesRequest) {
+
+        wpCategoriesRequest = (async () => {
+
+            try {
+
+                const response = await fetch(
+                    `${WP_API_URL}/categories?per_page=100`
+                );
+
+                if (!response.ok) {
+                    throw new Error(
+                        `WORDPRESS CATEGORY ERROR: ${response.status}`
+                    );
+                }
+
+                const data = await response.json();
+
+                if (!Array.isArray(data)) {
+                    throw new Error(
+                        "INVALID WORDPRESS CATEGORY RESPONSE"
+                    );
+                }
+
+                const fetchedAt = Date.now();
+
+                wpCategoriesCache = {
+                    data,
+                    expiresAt: fetchedAt + DOCS_CATEGORY_CACHE_TTL,
+                    staleUntil: fetchedAt +
+                        DOCS_CATEGORY_CACHE_TTL +
+                        DOCS_STALE_CACHE_TTL
+                };
+
+                return data;
+
+            } finally {
+
+                wpCategoriesRequest = null;
+
+            }
+
+        })();
+
+    }
+
+    return wpCategoriesRequest;
+}
+
+/* =====================================================
+   FETCH WORDPRESS CATEGORY MAP FROM CACHE
+===================================================== */
 
 async function getDocsCategoryMap() {
 
-    const response = await fetch(
-        `${WP_API_URL}/categories?per_page=100`
-    );
-
-    if (!response.ok) {
-        throw new Error(
-            `WORDPRESS CATEGORY ERROR: ${response.status}`
-        );
-    }
-
-    const categories = await response.json();
-
-    if (!Array.isArray(categories)) {
-        throw new Error("INVALID WORDPRESS CATEGORY RESPONSE");
-    }
+    const categories = await getDocsCategories();
 
     return new Map(
         categories.map(category => [
             Number(category.id),
-            String(category.slug || "").toLowerCase()
+            String(category.slug || "").toLowerCase().trim()
         ])
     );
 }
@@ -141,9 +266,14 @@ function canViewDocsPost(post, categoryMap, access) {
    FETCH WORDPRESS POSTS
 ========================================================= */
 
-async function fetchDocsPosts() {
+/* =====================================================
+   FETCH WORDPRESS POSTS
+===================================================== */
+
+async function fetchDocsPostsFromWordPress() {
 
     const allPosts = [];
+
     let page = 1;
     let totalPages = 1;
 
@@ -162,7 +292,9 @@ async function fetchDocsPosts() {
         const posts = await response.json();
 
         if (!Array.isArray(posts)) {
-            throw new Error("INVALID WORDPRESS POSTS RESPONSE");
+            throw new Error(
+                "INVALID WORDPRESS POSTS RESPONSE"
+            );
         }
 
         allPosts.push(...posts);
@@ -175,11 +307,110 @@ async function fetchDocsPosts() {
 
     } while (page <= totalPages);
 
-    console.log("DOCS TOTAL POSTS:", allPosts.length);
+    console.log(
+        "DOCS POSTS CACHE REFRESHED:",
+        allPosts.length
+    );
 
     return allPosts;
 }
 
+/* =====================================================
+   GET CACHED WORDPRESS POSTS
+===================================================== */
+
+async function fetchDocsPosts() {
+
+    const now = Date.now();
+
+    // Cache còn hạn
+    if (
+        Array.isArray(wpPostsCache.data) &&
+        now < wpPostsCache.expiresAt
+    ) {
+        return wpPostsCache.data;
+    }
+
+    // Cache cũ vẫn còn sử dụng được:
+    // Trả ngay, cập nhật WordPress ở nền.
+    if (
+        Array.isArray(wpPostsCache.data) &&
+        now < wpPostsCache.staleUntil
+    ) {
+
+        if (!wpPostsRequest) {
+
+            wpPostsRequest = (async () => {
+
+                try {
+
+                    const data =
+                        await fetchDocsPostsFromWordPress();
+
+                    const fetchedAt = Date.now();
+
+                    wpPostsCache = {
+                        data,
+                        expiresAt: fetchedAt + DOCS_POSTS_CACHE_TTL,
+                        staleUntil: fetchedAt +
+                            DOCS_POSTS_CACHE_TTL +
+                            DOCS_STALE_CACHE_TTL
+                    };
+
+                } catch (error) {
+
+                    console.error(
+                        "DOCS POSTS CACHE REFRESH ERROR:",
+                        error
+                    );
+
+                } finally {
+
+                    wpPostsRequest = null;
+
+                }
+
+            })();
+
+        }
+
+        return wpPostsCache.data;
+    }
+
+    // Chưa có cache: tải dữ liệu lần đầu
+    if (!wpPostsRequest) {
+
+        wpPostsRequest = (async () => {
+
+            try {
+
+                const data =
+                    await fetchDocsPostsFromWordPress();
+
+                const fetchedAt = Date.now();
+
+                wpPostsCache = {
+                    data,
+                    expiresAt: fetchedAt + DOCS_POSTS_CACHE_TTL,
+                    staleUntil: fetchedAt +
+                        DOCS_POSTS_CACHE_TTL +
+                        DOCS_STALE_CACHE_TTL
+                };
+
+                return data;
+
+            } finally {
+
+                wpPostsRequest = null;
+
+            }
+
+        })();
+
+    }
+
+    return wpPostsRequest;
+}
 
 /* =========================================================
    ADMIN: GET ALL POSTS
