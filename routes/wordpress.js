@@ -19,6 +19,20 @@ const DOCS_PLAN_RANK = {
     vip: 2
 };
 
+/* =====================================================
+   DOCS CATEGORY CACHE
+===================================================== */
+
+let wpCategoriesCache = {
+    data: null,
+    expiresAt: 0,
+    staleUntil: 0
+};
+
+let wpCategoriesRequest = null;
+
+const WP_CATEGORIES_CACHE_TTL = 10 * 60 * 1000; // 10 phút
+const WP_CATEGORIES_STALE_TTL = 30 * 60 * 1000; // Dữ liệu cũ tối đa 30 phút
 /* =========================================================
    GET USER ACCESS
 ========================================================= */
@@ -338,32 +352,105 @@ router.get(
 
         try {
 
-            const response = await fetch(
-                `${WP_API_URL}/categories?per_page=100`
-            );
+            const now = Date.now();
 
-            if (!response.ok) {
-                throw new Error(
-                    `WORDPRESS CATEGORY ERROR: ${response.status}`
+            /* =====================================================
+               1. LẤY DANH MỤC TỪ CACHE
+            ====================================================== */
+
+            let categories = wpCategoriesCache.data;
+
+            // Cache còn hạn: trả dữ liệu ngay, không gọi WordPress
+            if (
+                Array.isArray(categories) &&
+                now < wpCategoriesCache.expiresAt
+            ) {
+
+                const access = getDocsUserAccess(req);
+
+                if (access.isAdmin) {
+                    return res.json(categories);
+                }
+
+                return res.json(
+                    categories.filter(category => {
+
+                        const slug = String(category.slug || "")
+                            .toLowerCase()
+                            .trim();
+
+                        return ![
+                            "admin-only",
+                            "admin_only"
+                        ].includes(slug);
+
+                    })
                 );
             }
 
-            const categories = await response.json();
+            /* =====================================================
+               2. CACHE HẾT HẠN - CHỈ GỌI WORDPRESS MỘT LẦN
+            ====================================================== */
 
-            if (!Array.isArray(categories)) {
-                throw new Error(
-                    "INVALID WORDPRESS CATEGORY RESPONSE"
-                );
+            if (!wpCategoriesRequest) {
+
+                wpCategoriesRequest = (async () => {
+
+                    try {
+
+                        const response = await fetch(
+                            `${WP_API_URL}/categories?per_page=100`
+                        );
+
+                        if (!response.ok) {
+                            throw new Error(
+                                `WORDPRESS CATEGORY ERROR: ${response.status}`
+                            );
+                        }
+
+                        const data = await response.json();
+
+                        if (!Array.isArray(data)) {
+                            throw new Error(
+                                "INVALID WORDPRESS CATEGORY RESPONSE"
+                            );
+                        }
+
+                        // Cập nhật cache
+                        const fetchedAt = Date.now();
+
+                        wpCategoriesCache = {
+                            data,
+                            expiresAt: fetchedAt + WP_CATEGORIES_CACHE_TTL,
+                            staleUntil: fetchedAt +
+                                WP_CATEGORIES_CACHE_TTL +
+                                WP_CATEGORIES_STALE_TTL
+                        };
+
+                        return data;
+
+                    } finally {
+
+                        wpCategoriesRequest = null;
+
+                    }
+
+                })();
+
             }
+
+            categories = await wpCategoriesRequest;
+
+            /* =====================================================
+               3. LỌC QUYỀN THEO TÀI KHOẢN
+            ====================================================== */
 
             const access = getDocsUserAccess(req);
 
-            // Admin được nhìn thấy tất cả danh mục
             if (access.isAdmin) {
                 return res.json(categories);
             }
 
-            // FREE / PRO / VIP không nhìn thấy Admin Only
             const allowedCategories = categories.filter(category => {
 
                 const slug = String(category.slug || "")
@@ -386,9 +473,43 @@ router.get(
                 error
             );
 
+            /* =====================================================
+               4. WORDPRESS LỖI - DÙNG CACHE CŨ NẾU CÒN
+            ====================================================== */
+
+            const cachedCategories = wpCategoriesCache.data;
+
+            if (
+                Array.isArray(cachedCategories) &&
+                Date.now() < wpCategoriesCache.staleUntil
+            ) {
+
+                const access = getDocsUserAccess(req);
+
+                if (access.isAdmin) {
+                    return res.json(cachedCategories);
+                }
+
+                return res.json(
+                    cachedCategories.filter(category => {
+
+                        const slug = String(category.slug || "")
+                            .toLowerCase()
+                            .trim();
+
+                        return ![
+                            "admin-only",
+                            "admin_only"
+                        ].includes(slug);
+
+                    })
+                );
+            }
+
             return res.status(502).json({
                 error: "WORDPRESS_CATEGORY_API_ERROR"
             });
+
         }
     }
 );
