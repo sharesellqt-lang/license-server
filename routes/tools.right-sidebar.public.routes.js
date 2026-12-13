@@ -10,21 +10,22 @@ const router = express.Router();
    RIGHT SIDEBAR CONFIGURATION
 ========================================================= */
 
-// Cấu hình mặc định cho các ứng dụng chưa được phân nhóm.
+// Cấu hình mặc định cho tất cả công cụ thông thường.
 const DEFAULT_CONFIG_TOOL_ID = "tools";
 
-// Các nhóm sử dụng cấu hình riêng.
+// Các nhóm sử dụng cấu hình độc lập.
 const CONFIG_MAP = {
     "search-bot": "search-bot",
     marketplace: "marketplace",
     docs: "docs",
-    affiliate: "affiliate",
-    tools: "tools"
+    affiliate: "affiliate"
 };
 
 router.get("/:toolId", async (req, res) => {
     try {
-        const toolId = String(req.params.toolId || "").trim().toLowerCase();
+        const toolId = String(
+            req.params.toolId || ""
+        ).trim().toLowerCase();
 
         if (!/^[a-zA-Z0-9 _.-]{1,120}$/.test(toolId)) {
             return res.status(400).json({
@@ -33,8 +34,8 @@ router.get("/:toolId", async (req, res) => {
             });
         }
 
-        // Có cấu hình riêng thì dùng riêng.
-        // Không có thì dùng cấu hình Tools mặc định.
+        // Nhóm đặc biệt dùng cấu hình riêng.
+        // Các công cụ còn lại dùng cấu hình Tools mặc định.
         const configToolId =
             CONFIG_MAP[toolId] || DEFAULT_CONFIG_TOOL_ID;
 
