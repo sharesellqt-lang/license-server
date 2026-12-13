@@ -6,16 +6,25 @@ const service = require("../services/tools.right-sidebar.service");
 
 const router = express.Router();
 
-// Các khu vực dùng chung cấu hình quảng cáo Countdown.
-const SHARED_CONFIG_MAP = {
-    marketplace: "countdown",
-    docs: "countdown",
-    "search-bot": "countdown"
+/* =========================================================
+   RIGHT SIDEBAR CONFIGURATION
+========================================================= */
+
+// Cấu hình mặc định cho các ứng dụng chưa được phân nhóm.
+const DEFAULT_CONFIG_TOOL_ID = "tools";
+
+// Các nhóm sử dụng cấu hình riêng.
+const CONFIG_MAP = {
+    "search-bot": "search-bot",
+    marketplace: "marketplace",
+    docs: "docs",
+    affiliate: "affiliate",
+    tools: "tools"
 };
 
 router.get("/:toolId", async (req, res) => {
     try {
-        const toolId = String(req.params.toolId || "").trim();
+        const toolId = String(req.params.toolId || "").trim().toLowerCase();
 
         if (!/^[a-zA-Z0-9 _.-]{1,120}$/.test(toolId)) {
             return res.status(400).json({
@@ -24,10 +33,10 @@ router.get("/:toolId", async (req, res) => {
             });
         }
 
-        // Nếu thuộc khu vực dùng chung thì lấy cấu hình Countdown.
-        // Các công cụ khác vẫn sử dụng cấu hình riêng.
+        // Có cấu hình riêng thì dùng riêng.
+        // Không có thì dùng cấu hình Tools mặc định.
         const configToolId =
-            SHARED_CONFIG_MAP[toolId.toLowerCase()] || toolId;
+            CONFIG_MAP[toolId] || DEFAULT_CONFIG_TOOL_ID;
 
         const data = await service.getPublicConfig(configToolId);
 
@@ -40,6 +49,7 @@ router.get("/:toolId", async (req, res) => {
             success: true,
             data
         });
+
     } catch (error) {
         console.error("[RIGHT SIDEBAR PUBLIC ERROR]", error);
 
