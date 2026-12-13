@@ -99,7 +99,8 @@ async function getCurrentAgreement(userId = null) {
     const [rows] = await db.execute(
         `SELECT id, version, title, content, effective_at
          FROM marketplace_agreements
-         WHERE status = 'active'
+         WHERE agreement_type = 'seller'
+           AND status = 'active'
            AND (effective_at IS NULL OR effective_at <= NOW())
          ORDER BY effective_at DESC, id DESC
          LIMIT 1`
@@ -117,6 +118,10 @@ async function getCurrentAgreement(userId = null) {
     }
 
     const uid = positiveId(userId);
+
+    if (!uid) {
+        throw new Error("INVALID_USER_ID");
+    }
 
     const [sellers] = await db.execute(
         `SELECT id, status
@@ -169,11 +174,13 @@ async function getCurrentAgreement(userId = null) {
 
 
 // Lấy và khóa agreement trong transaction
+
 async function getCurrentAgreementForUpdate(conn) {
     const [rows] = await conn.execute(
         `SELECT id, version, title, content, effective_at
          FROM marketplace_agreements
-         WHERE status = 'active'
+         WHERE agreement_type = 'seller'
+           AND status = 'active'
            AND (effective_at IS NULL OR effective_at <= NOW())
          ORDER BY effective_at DESC, id DESC
          LIMIT 1
@@ -186,6 +193,7 @@ async function getCurrentAgreementForUpdate(conn) {
 
     return rows[0];
 }
+
 
 async function hasAcceptedAgreement(conn, sellerId, agreementId) {
     const [rows] = await conn.execute(
@@ -384,8 +392,14 @@ async function registerSeller(userId, data = {}, audit = {}) {
 // ACCEPT CURRENT AGREEMENT
 // ========================================
 
+
 async function acceptCurrentAgreement(userId, audit = {}) {
     const uid = positiveId(userId);
+
+    if (!uid) {
+        throw new Error("INVALID_USER_ID");
+    }
+
     const conn = await db.getConnection();
 
     try {
@@ -411,6 +425,10 @@ async function acceptCurrentAgreement(userId, audit = {}) {
         }
 
         const agreement = await getCurrentAgreementForUpdate(conn);
+
+        if (!agreement) {
+            throw new Error("MARKETPLACE_AGREEMENT_NOT_AVAILABLE");
+        }
 
         const accepted = await hasAcceptedAgreement(
             conn,
@@ -457,7 +475,7 @@ async function acceptCurrentAgreement(userId, audit = {}) {
         await conn.commit();
 
         return {
-            accepted: !accepted,
+            accepted: true,
             alreadyAccepted: accepted,
             agreement: {
                 id: agreement.id,
@@ -466,8 +484,8 @@ async function acceptCurrentAgreement(userId, audit = {}) {
             }
         };
     } catch (error) {
-    await rollbackSafely(conn);
-    throw error;
+        await rollbackSafely(conn);
+        throw error;
     } finally {
         conn.release();
     }
@@ -480,6 +498,10 @@ async function acceptCurrentAgreement(userId, audit = {}) {
 async function getMySellerProfile(userId) {
     const uid = positiveId(userId);
 
+    if (!uid) {
+        throw createError("INVALID_USER_ID");
+    }
+
     const [rows] = await db.execute(
         `SELECT
             s.*,
@@ -488,6 +510,7 @@ async function getMySellerProfile(userId) {
                 FROM marketplace_seller_agreements sa
                 INNER JOIN marketplace_agreements a
                     ON a.id = sa.agreement_id
+                    AND a.agreement_type = 'seller'
                 WHERE sa.seller_id = s.id
                 ORDER BY sa.accepted_at DESC, sa.id DESC
                 LIMIT 1
@@ -534,6 +557,7 @@ async function getSellerDetail(sellerId) {
          FROM marketplace_seller_agreements sa
          INNER JOIN marketplace_agreements a
             ON a.id = sa.agreement_id
+            AND a.agreement_type = 'seller'
          WHERE sa.seller_id = ?
          ORDER BY sa.accepted_at DESC, sa.id DESC`,
         [id]
