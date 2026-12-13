@@ -14,6 +14,7 @@ function requireAdmin(req, res, next) {
     next();
 }
 const sellerService = require("../services/marketplace.seller.service");
+const buyerAgreementService = require("../services/marketplace.buyer.agreement.service");
 const productService = require("../services/marketplace.product.service");
 const requireContributorPermission = require("../middleware/requireContributorPermission");
 const canViewProducts = requireContributorPermission("marketplace.product.view");
@@ -326,7 +327,15 @@ function handleError(res, error) {
         PRODUCT_FILE_SIGNATURE_INVALID: "Định dạng thực tế của file không hợp lệ.",
         PRODUCT_FILE_STORAGE_OBJECT_NOT_FOUND: "Không tìm thấy file trên R2.",
         PRODUCT_UPLOAD_COMPLETION_INCONSISTENT: "Trạng thái xác nhận upload không nhất quán.",
-        R2_DIRECT_UPLOAD_NOT_AVAILABLE: "Upload trực tiếp hiện chỉ hỗ trợ khi hệ thống sử dụng R2."
+        R2_DIRECT_UPLOAD_NOT_AVAILABLE: "Upload trực tiếp hiện chỉ hỗ trợ khi hệ thống sử dụng R2.",
+        INVALID_USER_ID: 400,
+        INVALID_AGREEMENT_ID: 400,
+        USER_NOT_FOUND: 404,
+        BUYER_AGREEMENT_NOT_AVAILABLE: 404,
+        BUYER_AGREEMENT_REQUIRED: 409,
+        BUYER_AGREEMENT_CHANGED: 409,
+
+
                 
     };
 
@@ -1242,6 +1251,7 @@ router.post(
 
 router.post("/orders", async (req, res) => {
     try {
+        await buyerAgreementService.assertCurrentAgreementAccepted(req.user.id);
         const result = await orderService.createOrder(
             req.user.id,
             req.body
@@ -1746,6 +1756,46 @@ router.get(
         }
     }
 );
+
+
+// ========================================
+// BUYER AGREEMENT
+// ========================================
+
+// GET /api/marketplace/buyer/agreement/current
+router.get("/buyer/agreement/current", async (req, res) => {
+    try {
+        const result = await buyerAgreementService.getCurrentAgreement(
+            req.user.id
+        );
+
+        return res.json({
+            success: true,
+            data: result
+        });
+    } catch (error) {
+        return handleError(res, error);
+    }
+});
+
+// POST /api/marketplace/buyer/accept-agreement
+router.post("/buyer/accept-agreement", async (req, res) => {
+    try {
+        const result = await buyerAgreementService.acceptCurrentAgreement(
+            req.user.id,
+            req.body?.agreementId,
+            getAuditInfo(req)
+        );
+
+        return res.json({
+            success: true,
+            message: "BUYER_AGREEMENT_ACCEPTED",
+            data: result
+        });
+    } catch (error) {
+        return handleError(res, error);
+    }
+});
 
 
 module.exports = router;
