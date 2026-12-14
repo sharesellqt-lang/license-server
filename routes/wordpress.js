@@ -24,6 +24,9 @@ const router = express.Router();
 const auth = require("../middleware/auth");
 const optionalAuth = require("../middleware/optionalAuth");
 const requireAdmin = require("../middleware/requireAdmin");
+const {
+    canAccessFeature
+} = require("../services/feature.service");
 
 const WP_API_URL = "https://sharesell.net/wp-json/wp/v2";
 
@@ -76,8 +79,7 @@ let wpPostsRequest = null;
    Invalid plan:
    - Fail closed to FREE.
 ===================================================== */
-
-function getDocsUserAccess(req) {
+async function getDocsUserAccess(req) {
 
     const user = req.user || null;
 
@@ -99,12 +101,49 @@ function getDocsUserAccess(req) {
         rawPlan
     );
 
+    const accountRank = validPlan
+        ? DOCS_PLAN_RANK[rawPlan]
+        : DOCS_PLAN_RANK.free;
+
+    // Admin luôn có toàn quyền.
+    if (user.isAdmin === true) {
+        return {
+            plan: validPlan ? rawPlan : "free",
+            rank: DOCS_PLAN_RANK.vip,
+            isAdmin: true,
+            isGuest: false
+        };
+    }
+
+    // Kiểm tra Trial theo Feature hiện có.
+    const [hasProAccess, hasVipAccess] = await Promise.all([
+        canAccessFeature(user, "proMode"),
+        canAccessFeature(user, "vipMode")
+    ]);
+
+    let effectiveRank = accountRank;
+
+    if (hasProAccess) {
+        effectiveRank = Math.max(
+            effectiveRank,
+            DOCS_PLAN_RANK.pro
+        );
+    }
+
+    if (hasVipAccess) {
+        effectiveRank = Math.max(
+            effectiveRank,
+            DOCS_PLAN_RANK.vip
+        );
+    }
+
+    const effectivePlan = Object.keys(DOCS_PLAN_RANK)
+        .find(key => DOCS_PLAN_RANK[key] === effectiveRank);
+
     return {
-        plan: validPlan ? rawPlan : "free",
-        rank: validPlan
-            ? DOCS_PLAN_RANK[rawPlan]
-            : DOCS_PLAN_RANK.free,
-        isAdmin: user.isAdmin === true,
+        plan: effectivePlan || "free",
+        rank: effectiveRank,
+        isAdmin: false,
         isGuest: false
     };
 }
@@ -537,7 +576,7 @@ router.get(
 
         try {
 
-            const access = getDocsUserAccess(req);
+            const access = await getDocsUserAccess(req);
 
             const [posts, categoryMap] = await Promise.all([
                 fetchDocsPosts(),
@@ -578,6 +617,7 @@ router.get(
         try {
 
             const postId = Number(req.params.id);
+            
 
             if (
                 !Number.isInteger(postId) ||
@@ -588,7 +628,7 @@ router.get(
                 });
             }
 
-            const access = getDocsUserAccess(req);
+            const access = await getDocsUserAccess(req);
 
             const [postResponse, categoryMap] = await Promise.all([
 
@@ -720,18 +760,26 @@ router.get(
 router.get(
     "/wp-access",
     optionalAuth,
-    (req, res) => {
+    async (req, res) => {
 
-        const access = getDocsUserAccess(req);
+        try {
+            const access = await getDocsUserAccess(req);
 
-        return res.json({
-            plan: access.plan,
-            isAdmin: access.isAdmin,
-            isGuest: access.isGuest
-        });
+            return res.json({
+                plan: access.plan,
+                isAdmin: access.isAdmin,
+                isGuest: access.isGuest
+            });
+
+        } catch (error) {
+            console.error("WP ACCESS ERROR:", error);
+
+            return res.status(500).json({
+                error: "DOCS_ACCESS_CHECK_ERROR"
+            });
+        }
     }
 );
-
 /* =====================================================
    EXPORT ROUTER
 ===================================================== */
