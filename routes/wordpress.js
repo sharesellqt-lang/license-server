@@ -375,6 +375,38 @@ function canViewDocsPost(post, categoryMap, access) {
 }
 
 /* =====================================================
+   CHECK POST LIST PERMISSION
+
+   - Guest / FREE / PRO / VIP:
+     Được nhìn thấy bài FREE / PRO / VIP.
+   - Admin:
+     Được nhìn thấy tất cả bài viết.
+   - Admin-only:
+     Chỉ Admin được nhìn thấy.
+   - Không quyết định quyền đọc nội dung.
+===================================================== */
+
+function canListDocsPost(post, categoryMap, access) {
+
+    if (access.isAdmin) {
+        return true;
+    }
+
+    const slugs = getDocsPostSlugs(post, categoryMap);
+
+    // Ẩn bài viết thuộc danh mục Admin-only.
+    if (
+        slugs.includes("admin-only") ||
+        slugs.includes("admin_only")
+    ) {
+        return false;
+    }
+
+    // Bài FREE / PRO / VIP đều xuất hiện trong danh sách.
+    return true;
+}
+
+/* =====================================================
    FETCH WORDPRESS POSTS
 ===================================================== */
 
@@ -569,6 +601,18 @@ router.get(
    /wp-posts/:id.
 ===================================================== */
 
+/* =====================================================
+   USER: GET LISTABLE POSTS
+
+   Guest / FREE / PRO / VIP:
+   - Hiển thị tiêu đề FREE, PRO, VIP.
+   - Không trả nội dung bài viết.
+   - Không trả excerpt có thể làm lộ nội dung trả phí.
+
+   Admin:
+   - Hiển thị tất cả bài viết.
+===================================================== */
+
 router.get(
     "/wp-posts",
     optionalAuth,
@@ -583,9 +627,20 @@ router.get(
                 getDocsCategoryMap()
             ]);
 
-            const visiblePosts = posts.filter(post =>
-                canViewDocsPost(post, categoryMap, access)
-            );
+            const visiblePosts = posts
+                .filter(post =>
+                    canListDocsPost(post, categoryMap, access)
+                )
+                .map(post => {
+
+                    const {
+                        content,
+                        excerpt,
+                        ...metadata
+                    } = post;
+
+                    return metadata;
+                });
 
             return res.json(visiblePosts);
 
@@ -609,58 +664,71 @@ router.get(
    Permission is checked BEFORE returning content.
 ===================================================== */
 
-router.get(
-    "/wp-posts/:id",
-    optionalAuth,
-    async (req, res) => {
+        router.get(
+            "/wp-posts/:id",
+            optionalAuth,
+            async (req, res) => {
 
-        try {
+                try {
 
-            const postId = Number(req.params.id);
-            
+                    const postId = Number(req.params.id);
+                    
 
-            if (
-                !Number.isInteger(postId) ||
-                postId <= 0
-            ) {
-                return res.status(400).json({
-                    error: "INVALID_POST_ID"
-                });
+                    if (
+                        !Number.isInteger(postId) ||
+                        postId <= 0
+                    ) {
+                        return res.status(400).json({
+                            error: "INVALID_POST_ID"
+                        });
+                    }
+
+                    const access = await getDocsUserAccess(req);
+
+                    const [postResponse, categoryMap] = await Promise.all([
+
+                        fetch(
+                            `${WP_API_URL}/posts/${postId}`
+                        ),
+
+                        getDocsCategoryMap()
+
+                    ]);
+
+                    if (postResponse.status === 404) {
+                        return res.status(404).json({
+                            error: "POST_NOT_FOUND"
+                        });
+                    }
+
+                    if (!postResponse.ok) {
+                        throw new Error(
+                            `WORDPRESS POST DETAIL ERROR: ${postResponse.status}`
+                        );
+                    }
+
+                    const post = await postResponse.json();
+
+                if (!canViewDocsPost(post, categoryMap, access)) {
+
+            const slugs = getDocsPostSlugs(post, categoryMap);
+
+            let requiredPlan = "free";
+
+            if (slugs.includes("vip")) {
+                requiredPlan = "vip";
+            } else if (slugs.includes("pro")) {
+                requiredPlan = "pro";
             }
 
-            const access = await getDocsUserAccess(req);
-
-            const [postResponse, categoryMap] = await Promise.all([
-
-                fetch(
-                    `${WP_API_URL}/posts/${postId}`
-                ),
-
-                getDocsCategoryMap()
-
-            ]);
-
-            if (postResponse.status === 404) {
-                return res.status(404).json({
-                    error: "POST_NOT_FOUND"
-                });
-            }
-
-            if (!postResponse.ok) {
-                throw new Error(
-                    `WORDPRESS POST DETAIL ERROR: ${postResponse.status}`
-                );
-            }
-
-            const post = await postResponse.json();
-
-            if (!canViewDocsPost(post, categoryMap, access)) {
-
-                return res.status(403).json({
-                    error: "ACCESS_DENIED",
-                    message: "Bạn không có quyền xem bài viết này."
-                });
-            }
+            return res.status(403).json({
+                error: "ACCESS_DENIED",
+                requiredPlan,
+                message: requiredPlan === "vip"
+                    ? "Bạn cần nâng cấp VIP để xem bài viết này."
+                    : "Bạn cần nâng cấp PRO để xem bài viết này."
+            });
+        }
 
             return res.json(post);
 
