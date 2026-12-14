@@ -1,26 +1,45 @@
+
 "use strict";
 
 /* =========================================================
    WORDPRESS DOCS API
-   ACCESS CONTROL: FREE / PRO / VIP / ADMIN
+   ACCESS CONTROL: GUEST / FREE / PRO / VIP / ADMIN
+
+   POLICY:
+   - GUEST: FREE only, no login required.
+   - FREE: FREE only.
+   - PRO: FREE + PRO.
+   - VIP: FREE + PRO + VIP.
+   - ADMIN: All posts, including ADMIN ONLY.
+
+   SECURITY:
+   - Backend is the authority for access decisions.
+   - Invalid authentication tokens must not downgrade to Guest.
+   - Restricted post content is never returned without permission.
 ========================================================= */
 
 const express = require("express");
 const router = express.Router();
 
 const auth = require("../middleware/auth");
+const optionalAuth = require("../middleware/optionalAuth");
 const requireAdmin = require("../middleware/requireAdmin");
 
 const WP_API_URL = "https://sharesell.net/wp-json/wp/v2";
 
-const DOCS_PLAN_RANK = {
+const DOCS_PLAN_RANK = Object.freeze({
     free: 0,
     pro: 1,
     vip: 2
-};
+});
+
+const ADMIN_CATEGORY_SLUGS = [
+    "admin-only",
+    "admin_only"
+];
 
 /* =====================================================
-   DOCS CACHE
+   DOCS CACHE CONFIGURATION
 ===================================================== */
 
 const DOCS_CATEGORY_CACHE_TTL = 10 * 60 * 1000;
@@ -42,40 +61,115 @@ let wpPostsCache = {
 };
 
 let wpPostsRequest = null;
-/* =========================================================
-   GET USER ACCESS
-========================================================= */
+
+/* =====================================================
+   GET AUTHENTICATED USER ACCESS
+
+   Guest:
+   - No user object.
+   - Default plan FREE.
+
+   Authenticated:
+   - Use plan from auth middleware.
+   - Never trust Client-supplied plan.
+
+   Invalid plan:
+   - Fail closed to FREE.
+===================================================== */
 
 function getDocsUserAccess(req) {
 
-    const user = req.user || {};
+    const user = req.user || null;
 
-    const plan = String(user.plan || "free")
+    if (!user || !user.id) {
+        return {
+            plan: "free",
+            rank: DOCS_PLAN_RANK.free,
+            isAdmin: false,
+            isGuest: true
+        };
+    }
+
+    const rawPlan = String(user.plan || "free")
         .toLowerCase()
         .trim();
 
-    return {
-        plan: Object.prototype.hasOwnProperty.call(
-            DOCS_PLAN_RANK,
-            plan
-        ) ? plan : "free",
+    const validPlan = Object.prototype.hasOwnProperty.call(
+        DOCS_PLAN_RANK,
+        rawPlan
+    );
 
-        isAdmin: user.isAdmin === true
+    return {
+        plan: validPlan ? rawPlan : "free",
+        rank: validPlan
+            ? DOCS_PLAN_RANK[rawPlan]
+            : DOCS_PLAN_RANK.free,
+        isAdmin: user.isAdmin === true,
+        isGuest: false
     };
 }
 
-/* =========================================================
-   FETCH WORDPRESS CATEGORY MAP
-========================================================= */
+/* =====================================================
+   NORMALIZE CATEGORY SLUG
+===================================================== */
+
+function normalizeCategorySlug(slug) {
+
+    return String(slug || "")
+        .toLowerCase()
+        .trim();
+}
+
+/* =====================================================
+   CHECK ADMIN CATEGORY
+===================================================== */
+
+function isAdminCategory(category) {
+
+    const slug = normalizeCategorySlug(category?.slug);
+
+    return ADMIN_CATEGORY_SLUGS.includes(slug);
+}
+
+/* =====================================================
+   FETCH WORDPRESS CATEGORIES
+===================================================== */
+
+async function fetchDocsCategoriesFromWordPress() {
+
+    const response = await fetch(
+        `${WP_API_URL}/categories?per_page=100`
+    );
+
+    if (!response.ok) {
+        throw new Error(
+            `WORDPRESS CATEGORY ERROR: ${response.status}`
+        );
+    }
+
+    const data = await response.json();
+
+    if (!Array.isArray(data)) {
+        throw new Error(
+            "INVALID WORDPRESS CATEGORY RESPONSE"
+        );
+    }
+
+    return data;
+}
+
 /* =====================================================
    GET CACHED WORDPRESS CATEGORIES
+
+   - Fresh cache: return immediately.
+   - Stale cache: return immediately and refresh in background.
+   - No usable cache: wait for WordPress response.
 ===================================================== */
 
 async function getDocsCategories() {
 
     const now = Date.now();
 
-    // Cache còn hạn
     if (
         Array.isArray(wpCategoriesCache.data) &&
         now < wpCategoriesCache.expiresAt
@@ -83,8 +177,6 @@ async function getDocsCategories() {
         return wpCategoriesCache.data;
     }
 
-    // Cache hết hạn nhưng vẫn còn dữ liệu cũ:
-    // Trả dữ liệu cũ ngay, đồng thời cập nhật nền.
     if (
         Array.isArray(wpCategoriesCache.data) &&
         now < wpCategoriesCache.staleUntil
@@ -96,30 +188,17 @@ async function getDocsCategories() {
 
                 try {
 
-                    const response = await fetch(
-                        `${WP_API_URL}/categories?per_page=100`
-                    );
-
-                    if (!response.ok) {
-                        throw new Error(
-                            `WORDPRESS CATEGORY ERROR: ${response.status}`
-                        );
-                    }
-
-                    const data = await response.json();
-
-                    if (!Array.isArray(data)) {
-                        throw new Error(
-                            "INVALID WORDPRESS CATEGORY RESPONSE"
-                        );
-                    }
+                    const data =
+                        await fetchDocsCategoriesFromWordPress();
 
                     const fetchedAt = Date.now();
 
                     wpCategoriesCache = {
                         data,
-                        expiresAt: fetchedAt + DOCS_CATEGORY_CACHE_TTL,
-                        staleUntil: fetchedAt +
+                        expiresAt:
+                            fetchedAt + DOCS_CATEGORY_CACHE_TTL,
+                        staleUntil:
+                            fetchedAt +
                             DOCS_CATEGORY_CACHE_TTL +
                             DOCS_STALE_CACHE_TTL
                     };
@@ -144,37 +223,23 @@ async function getDocsCategories() {
         return wpCategoriesCache.data;
     }
 
-    // Chưa có cache: bắt buộc tải WordPress
     if (!wpCategoriesRequest) {
 
         wpCategoriesRequest = (async () => {
 
             try {
 
-                const response = await fetch(
-                    `${WP_API_URL}/categories?per_page=100`
-                );
-
-                if (!response.ok) {
-                    throw new Error(
-                        `WORDPRESS CATEGORY ERROR: ${response.status}`
-                    );
-                }
-
-                const data = await response.json();
-
-                if (!Array.isArray(data)) {
-                    throw new Error(
-                        "INVALID WORDPRESS CATEGORY RESPONSE"
-                    );
-                }
+                const data =
+                    await fetchDocsCategoriesFromWordPress();
 
                 const fetchedAt = Date.now();
 
                 wpCategoriesCache = {
                     data,
-                    expiresAt: fetchedAt + DOCS_CATEGORY_CACHE_TTL,
-                    staleUntil: fetchedAt +
+                    expiresAt:
+                        fetchedAt + DOCS_CATEGORY_CACHE_TTL,
+                    staleUntil:
+                        fetchedAt +
                         DOCS_CATEGORY_CACHE_TTL +
                         DOCS_STALE_CACHE_TTL
                 };
@@ -195,7 +260,7 @@ async function getDocsCategories() {
 }
 
 /* =====================================================
-   FETCH WORDPRESS CATEGORY MAP FROM CACHE
+   GET CATEGORY MAP
 ===================================================== */
 
 async function getDocsCategoryMap() {
@@ -205,14 +270,14 @@ async function getDocsCategoryMap() {
     return new Map(
         categories.map(category => [
             Number(category.id),
-            String(category.slug || "").toLowerCase().trim()
+            normalizeCategorySlug(category.slug)
         ])
     );
 }
 
-/* =========================================================
+/* =====================================================
    GET POST CATEGORY SLUGS
-========================================================= */
+===================================================== */
 
 function getDocsPostSlugs(post, categoryMap) {
 
@@ -221,20 +286,29 @@ function getDocsPostSlugs(post, categoryMap) {
         .filter(Boolean);
 }
 
-/* =========================================================
+/* =====================================================
    CHECK POST PERMISSION
-========================================================= */
+
+   Category rules:
+   - admin-only / admin_only: Admin only.
+   - vip: VIP and Admin.
+   - pro: PRO, VIP and Admin.
+   - no restricted category: FREE.
+
+   If a post has both PRO and VIP categories,
+   VIP is the required level.
+
+   Unknown categories do not grant additional access.
+===================================================== */
 
 function canViewDocsPost(post, categoryMap, access) {
 
     const slugs = getDocsPostSlugs(post, categoryMap);
 
-    // ADMIN: toàn quyền
     if (access.isAdmin) {
         return true;
     }
 
-    // ADMIN ONLY: chỉ admin
     if (
         slugs.includes("admin-only") ||
         slugs.includes("admin_only")
@@ -242,7 +316,6 @@ function canViewDocsPost(post, categoryMap, access) {
         return false;
     }
 
-    // Xác định cấp quyền yêu cầu
     let requiredRank = DOCS_PLAN_RANK.free;
 
     if (slugs.includes("pro")) {
@@ -259,12 +332,8 @@ function canViewDocsPost(post, categoryMap, access) {
         );
     }
 
-    return DOCS_PLAN_RANK[access.plan] >= requiredRank;
+    return access.rank >= requiredRank;
 }
-
-/* =========================================================
-   FETCH WORDPRESS POSTS
-========================================================= */
 
 /* =====================================================
    FETCH WORDPRESS POSTS
@@ -317,13 +386,15 @@ async function fetchDocsPostsFromWordPress() {
 
 /* =====================================================
    GET CACHED WORDPRESS POSTS
+
+   Cache is shared across all users.
+   Permission filtering happens AFTER retrieving cache.
 ===================================================== */
 
 async function fetchDocsPosts() {
 
     const now = Date.now();
 
-    // Cache còn hạn
     if (
         Array.isArray(wpPostsCache.data) &&
         now < wpPostsCache.expiresAt
@@ -331,8 +402,6 @@ async function fetchDocsPosts() {
         return wpPostsCache.data;
     }
 
-    // Cache cũ vẫn còn sử dụng được:
-    // Trả ngay, cập nhật WordPress ở nền.
     if (
         Array.isArray(wpPostsCache.data) &&
         now < wpPostsCache.staleUntil
@@ -351,8 +420,10 @@ async function fetchDocsPosts() {
 
                     wpPostsCache = {
                         data,
-                        expiresAt: fetchedAt + DOCS_POSTS_CACHE_TTL,
-                        staleUntil: fetchedAt +
+                        expiresAt:
+                            fetchedAt + DOCS_POSTS_CACHE_TTL,
+                        staleUntil:
+                            fetchedAt +
                             DOCS_POSTS_CACHE_TTL +
                             DOCS_STALE_CACHE_TTL
                     };
@@ -377,7 +448,6 @@ async function fetchDocsPosts() {
         return wpPostsCache.data;
     }
 
-    // Chưa có cache: tải dữ liệu lần đầu
     if (!wpPostsRequest) {
 
         wpPostsRequest = (async () => {
@@ -391,8 +461,10 @@ async function fetchDocsPosts() {
 
                 wpPostsCache = {
                     data,
-                    expiresAt: fetchedAt + DOCS_POSTS_CACHE_TTL,
-                    staleUntil: fetchedAt +
+                    expiresAt:
+                        fetchedAt + DOCS_POSTS_CACHE_TTL,
+                    staleUntil:
+                        fetchedAt +
                         DOCS_POSTS_CACHE_TTL +
                         DOCS_STALE_CACHE_TTL
                 };
@@ -412,9 +484,11 @@ async function fetchDocsPosts() {
     return wpPostsRequest;
 }
 
-/* =========================================================
+/* =====================================================
    ADMIN: GET ALL POSTS
-========================================================= */
+
+   Strict authentication + Admin authorization.
+===================================================== */
 
 router.get(
     "/wp-admin-posts",
@@ -442,15 +516,23 @@ router.get(
     }
 );
 
+/* =====================================================
+   USER: GET VISIBLE POSTS
 
-/* =========================================================
-   USER: GET ALL VISIBLE POSTS
-   CONTENT ACCESS IS CHECKED BY /wp-posts/:id
-========================================================= */
+   Guest: FREE only.
+   FREE: FREE only.
+   PRO: FREE + PRO.
+   VIP: FREE + PRO + VIP.
+   Admin: all posts.
+
+   Restricted post content is not returned here.
+   The same permission check is also enforced by
+   /wp-posts/:id.
+===================================================== */
 
 router.get(
     "/wp-posts",
-    auth,
+    optionalAuth,
     async (req, res) => {
 
         try {
@@ -462,29 +544,9 @@ router.get(
                 getDocsCategoryMap()
             ]);
 
-            // ADMIN: nhìn thấy tất cả
-            if (access.isAdmin) {
-                return res.json(posts);
-            }
-
-            // Người dùng thường:
-            // - Nhìn thấy bài FREE
-            // - Nhìn thấy bài PRO
-            // - Nhìn thấy bài VIP
-            // - Không nhìn thấy bài ADMIN ONLY
-            const visiblePosts = posts.filter(post => {
-
-                const slugs = getDocsPostSlugs(
-                    post,
-                    categoryMap
-                );
-
-                return !(
-                    slugs.includes("admin-only") ||
-                    slugs.includes("admin_only")
-                );
-
-            });
+            const visiblePosts = posts.filter(post =>
+                canViewDocsPost(post, categoryMap, access)
+            );
 
             return res.json(visiblePosts);
 
@@ -502,10 +564,15 @@ router.get(
     }
 );
 
-// USER: GET SINGLE POST WITH ACCESS CHECK
+/* =====================================================
+   USER: GET SINGLE POST
+
+   Permission is checked BEFORE returning content.
+===================================================== */
+
 router.get(
     "/wp-posts/:id",
-    auth,
+    optionalAuth,
     async (req, res) => {
 
         try {
@@ -547,7 +614,6 @@ router.get(
 
             const post = await postResponse.json();
 
-            // Kiểm tra quyền trước khi trả nội dung
             if (!canViewDocsPost(post, categoryMap, access)) {
 
                 return res.status(403).json({
@@ -572,109 +638,24 @@ router.get(
     }
 );
 
-/* =========================================================
-   USER: GET CATEGORIES BY PERMISSION
-========================================================= */
+/* =====================================================
+   USER: GET VISIBLE CATEGORIES
+
+   Guest and normal users:
+   - Admin-only category is hidden.
+
+   Admin:
+   - All categories.
+===================================================== */
 
 router.get(
     "/wp-categories",
-    auth,
+    optionalAuth,
     async (req, res) => {
 
         try {
 
-            const now = Date.now();
-
-            /* =====================================================
-               1. LẤY DANH MỤC TỪ CACHE
-            ====================================================== */
-
-            let categories = wpCategoriesCache.data;
-
-            // Cache còn hạn: trả dữ liệu ngay, không gọi WordPress
-            if (
-                Array.isArray(categories) &&
-                now < wpCategoriesCache.expiresAt
-            ) {
-
-                const access = getDocsUserAccess(req);
-
-                if (access.isAdmin) {
-                    return res.json(categories);
-                }
-
-                return res.json(
-                    categories.filter(category => {
-
-                        const slug = String(category.slug || "")
-                            .toLowerCase()
-                            .trim();
-
-                        return ![
-                            "admin-only",
-                            "admin_only"
-                        ].includes(slug);
-
-                    })
-                );
-            }
-
-            /* =====================================================
-               2. CACHE HẾT HẠN - CHỈ GỌI WORDPRESS MỘT LẦN
-            ====================================================== */
-
-            if (!wpCategoriesRequest) {
-
-                wpCategoriesRequest = (async () => {
-
-                    try {
-
-                        const response = await fetch(
-                            `${WP_API_URL}/categories?per_page=100`
-                        );
-
-                        if (!response.ok) {
-                            throw new Error(
-                                `WORDPRESS CATEGORY ERROR: ${response.status}`
-                            );
-                        }
-
-                        const data = await response.json();
-
-                        if (!Array.isArray(data)) {
-                            throw new Error(
-                                "INVALID WORDPRESS CATEGORY RESPONSE"
-                            );
-                        }
-
-                        // Cập nhật cache
-                        const fetchedAt = Date.now();
-
-                        wpCategoriesCache = {
-                            data,
-                            expiresAt: fetchedAt + WP_CATEGORIES_CACHE_TTL,
-                            staleUntil: fetchedAt +
-                                WP_CATEGORIES_CACHE_TTL +
-                                WP_CATEGORIES_STALE_TTL
-                        };
-
-                        return data;
-
-                    } finally {
-
-                        wpCategoriesRequest = null;
-
-                    }
-
-                })();
-
-            }
-
-            categories = await wpCategoriesRequest;
-
-            /* =====================================================
-               3. LỌC QUYỀN THEO TÀI KHOẢN
-            ====================================================== */
+            const categories = await getDocsCategories();
 
             const access = getDocsUserAccess(req);
 
@@ -682,20 +663,11 @@ router.get(
                 return res.json(categories);
             }
 
-            const allowedCategories = categories.filter(category => {
-
-                const slug = String(category.slug || "")
-                    .toLowerCase()
-                    .trim();
-
-                return ![
-                    "admin-only",
-                    "admin_only"
-                ].includes(slug);
-
-            });
-
-            return res.json(allowedCategories);
+            return res.json(
+                categories.filter(category =>
+                    !isAdminCategory(category)
+                )
+            );
 
         } catch (error) {
 
@@ -703,10 +675,6 @@ router.get(
                 "WP CATEGORIES ERROR:",
                 error
             );
-
-            /* =====================================================
-               4. WORDPRESS LỖI - DÙNG CACHE CŨ NẾU CÒN
-            ====================================================== */
 
             const cachedCategories = wpCategoriesCache.data;
 
@@ -722,38 +690,50 @@ router.get(
                 }
 
                 return res.json(
-                    cachedCategories.filter(category => {
-
-                        const slug = String(category.slug || "")
-                            .toLowerCase()
-                            .trim();
-
-                        return ![
-                            "admin-only",
-                            "admin_only"
-                        ].includes(slug);
-
-                    })
+                    cachedCategories.filter(category =>
+                        !isAdminCategory(category)
+                    )
                 );
             }
 
             return res.status(502).json({
                 error: "WORDPRESS_CATEGORY_API_ERROR"
             });
-
         }
     }
 );
 
-router.get("/wp-access", auth, (req, res) => {
-  res.json({
-    plan: req.user.plan,
-    isAdmin: req.user.isAdmin === true
-  });
-});
+/* =====================================================
+   USER: GET CURRENT DOCS ACCESS
 
-/* =========================================================
+   Guest:
+   {
+       plan: "free",
+       isAdmin: false,
+       isGuest: true
+   }
+
+   Authenticated:
+   - Plan from auth middleware.
+===================================================== */
+
+router.get(
+    "/wp-access",
+    optionalAuth,
+    (req, res) => {
+
+        const access = getDocsUserAccess(req);
+
+        return res.json({
+            plan: access.plan,
+            isAdmin: access.isAdmin,
+            isGuest: access.isGuest
+        });
+    }
+);
+
+/* =====================================================
    EXPORT ROUTER
-========================================================= */
+===================================================== */
 
 module.exports = router;
