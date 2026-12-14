@@ -1,4 +1,37 @@
 
+/* =====================================================
+   TOOLS HUB — PAYMENT WEBHOOK ROUTES
+
+   Chức năng:
+   - Tiếp nhận thông báo thanh toán từ cổng thanh toán.
+   - Xác định đơn hàng bằng nội dung chuyển khoản.
+   - Đối chiếu giao dịch với đơn hàng trong Database.
+   - Chống xử lý trùng giao dịch.
+   - Xác nhận thanh toán và cập nhật trạng thái đơn hàng.
+   - Kích hoạt Plan PRO / VIP sau khi thanh toán hợp lệ.
+   - Xử lý mua mới, gia hạn và nâng cấp PRO lên VIP.
+
+   API:
+   - POST /api/payment-webhook
+
+   Dependencies:
+   - db
+   - services/planService.js
+
+   Vai trò trong hệ thống quyền:
+   - Là luồng xác nhận thanh toán và cấp Plan.
+   - Không trực tiếp xác thực phiên đăng nhập.
+   - Không xử lý Trial Feature.
+   - Không quyết định quyền Guest.
+   - Chỉ cấp Plan sau khi xác minh giao dịch hợp lệ.
+
+   Nguyên tắc:
+   - Khóa đơn hàng trong transaction.
+   - Kiểm tra nội dung, số tiền, trạng thái và giao dịch.
+   - Cập nhật thanh toán và Plan trong cùng transaction.
+   - Không cho phép một giao dịch được sử dụng cho nhiều đơn hàng.
+===================================================== */
+
 "use strict";
 
 const express = require("express");

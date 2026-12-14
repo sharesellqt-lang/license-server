@@ -1,8 +1,42 @@
+
+/* =====================================================
+   TOOLS HUB — USER PROFILE & PLAN STATUS API
+
+   Chức năng:
+   - Xác thực tài khoản thông qua auth middleware.
+   - Lấy thông tin tài khoản từ Database.
+   - Lấy các Feature Trial đang hoạt động.
+   - Xác định Plan và thời hạn sử dụng hiện tại.
+   - Trả trạng thái tài khoản cho Frontend.
+
+   API:
+   - GET /me
+
+   Middleware:
+   - middleware/auth.js
+
+   Database:
+   - users
+   - user_feature_trials
+
+   Vai trò trong hệ thống quyền:
+   - Là nguồn dữ liệu tài khoản và Plan đã xác thực.
+   - Cung cấp trạng thái đăng nhập, Admin, Trial và thời hạn.
+   - Frontend sử dụng dữ liệu này để hiển thị trạng thái.
+   - Không được tin tưởng Plan do Client tự gửi lên.
+   - Không thay thế việc kiểm tra quyền tại từng API nghiệp vụ.
+
+   Lưu ý:
+   - API chỉ dành cho tài khoản đã đăng nhập.
+   - Guest không cần gọi /me để sử dụng tính năng công khai.
+===================================================== */
+
 const express = require("express");
 const router = express.Router();
 const auth = require("../middleware/auth");
 const db = require("../db");
 const { getPlan } = require("../routes/plans");
+const permissions = require("../permissions/tool.permissions");
 
 router.get("/me", auth, async (req, res) => {
   try {
@@ -84,18 +118,39 @@ const expireAt =
       )
     : null;
 
-    const daysLeft =
-  expireAt
-    ? Math.max(
-        0,
-        Math.ceil(
-          (
-            expireAt.getTime() -
-            Date.now()
-          ) / 86400000
-        )
-      )
-    : 0;
+// ==============================
+// CALCULATE DAYS LEFT
+// ==============================
+
+let daysLeft = 0;
+
+if (expireAt && expireAt.getTime() > now) {
+
+  daysLeft = Math.ceil(
+    (expireAt.getTime() - now) / 86400000
+  );
+
+  // Giới hạn số ngày hiển thị theo Trial configuration
+  if (hasVipTrial) {
+
+    const maxTrialDays =
+      Number(permissions.features?.vipMode?.trialDays || 0);
+
+    if (maxTrialDays > 0) {
+      daysLeft = Math.min(daysLeft, maxTrialDays);
+    }
+
+  } else if (hasProTrial) {
+
+    const maxTrialDays =
+      Number(permissions.features?.proMode?.trialDays || 0);
+
+    if (maxTrialDays > 0) {
+      daysLeft = Math.min(daysLeft, maxTrialDays);
+    }
+
+  }
+}
 
 const isLicensed =
   expireAt &&

@@ -1,4 +1,44 @@
 
+/* =====================================================
+   TOOLS HUB — BACKEND AUTHENTICATION MIDDLEWARE
+
+   Chức năng:
+   - Xác minh Bearer JWT từ HTTP Authorization Header.
+   - Kiểm tra JWT_SECRET và tính hợp lệ của token.
+   - Truy vấn tài khoản thực tế từ bảng users.
+   - Xác minh quyền Admin từ bảng admin.
+   - Chuẩn hóa Plan FREE / PRO / VIP.
+   - Tự động hạ Plan về FREE khi hết hạn.
+   - Gắn thông tin tài khoản đã xác minh vào req.user.
+
+   Cách sử dụng trong Backend:
+   - Đăng ký middleware trên các route yêu cầu đăng nhập.
+   - Ví dụ: router.get("/me", authMiddleware, handler).
+   - Route công khai không cần gắn middleware này.
+   - Không sử dụng middleware này để chặn Guest truy cập
+     những tính năng công khai FREE / PRO / VIP.
+
+   Dữ liệu cung cấp cho Controller:
+   - req.user.id
+   - req.user.email
+   - req.user.plan
+   - req.user.expireAt
+   - req.user.isAdmin
+
+   Vai trò trong hệ thống quyền:
+   - Là nguồn xác minh danh tính tài khoản ở Backend.
+   - Plan và Admin được lấy từ Database.
+   - Không tin Plan hoặc quyền Admin do Client truyền lên.
+   - Không tự quyết định quyền truy cập từng tính năng.
+   - Không cấp quyền cho Guest.
+
+   Lưu ý:
+   - Guest sử dụng tính năng công khai không cần JWT.
+   - Các thao tác gắn với tài khoản phải yêu cầu xác thực.
+   - Các route PRO / VIP dành cho tài khoản đăng nhập phải
+     kiểm tra Plan sau khi middleware xác minh thành công.
+===================================================== */
+
 "use strict";
 
 const jwt = require("jsonwebtoken");

@@ -1,4 +1,41 @@
 
+/* =====================================================
+   TOOLS HUB — PLAN LIFECYCLE SERVICE
+
+   Chức năng:
+   - Quản lý vòng đời Plan FREE / PRO / VIP.
+   - Tính thời điểm bắt đầu và kết thúc Plan.
+   - Xử lý gia hạn theo ngày hoặc tháng.
+   - Ngăn hạ cấp Plan trái phép.
+   - Xử lý nâng cấp PRO lên VIP.
+   - Đồng bộ thời gian với MySQL Database.
+
+   Public Functions:
+   - getExpireDate(days)
+   - applyPlan(connection, options)
+   - upgradePlan(connection, options)
+
+   Constants:
+   - PLAN_RANK
+
+   Yêu cầu:
+   - applyPlan() và upgradePlan() phải chạy trong transaction.
+   - Connection được truyền từ transaction bên ngoài.
+   - Không tự mở hoặc commit transaction.
+
+   Vai trò trong hệ thống quyền:
+   - Là nơi thực hiện thay đổi Plan tài khoản.
+   - Được sử dụng bởi luồng mua mới, gia hạn và nâng cấp.
+   - Không trực tiếp xác thực người dùng.
+   - Không tự quyết định quyền truy cập Feature.
+   - Không quản lý Trial Feature.
+
+   Lưu ý:
+   - Database là nguồn dữ liệu Plan chính thức.
+   - Không sử dụng Plan do Frontend cung cấp để cấp quyền.
+   - Phải đồng bộ thời hạn với middleware/auth.js và API /me.
+===================================================== */
+
 "use strict";
 
 const PLAN_RANK = {

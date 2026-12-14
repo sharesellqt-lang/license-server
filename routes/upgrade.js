@@ -1,4 +1,45 @@
 
+/* =====================================================
+   TOOLS HUB — PLAN UPGRADE & CREDIT EXCHANGE
+
+   Chức năng:
+   - Xem số dư Credits của tài khoản.
+   - Đổi Credits để nâng cấp PRO / VIP.
+   - Xử lý chu kỳ tháng và năm.
+   - Trừ Credits và cập nhật Plan trong Database.
+   - Lưu lịch sử giao dịch nâng cấp.
+   - Chống giao dịch trùng bằng Idempotency Key.
+
+   API:
+   - GET /wallet/balance
+   - POST /upgrade
+
+   Middleware:
+   - middleware/auth.js
+
+   Services:
+   - services/planService.js
+   - services/rewards.ledger.service.js
+
+   Database:
+   - users
+   - reward_wallets
+   - reward_transactions
+   - user_plan_exchanges
+
+   Vai trò trong hệ thống quyền:
+   - Là một trong các nơi thực hiện thay đổi Plan tài khoản.
+   - Chỉ tài khoản đã xác thực mới được nâng cấp.
+   - Giá và số Credits được tính tại Backend.
+   - Không nhận quyền PRO / VIP từ dữ liệu Frontend.
+   - Plan chỉ được cập nhật sau khi giao dịch hợp lệ.
+
+   Lưu ý:
+   - Không cấp quyền chỉ dựa trên kết quả hiển thị Frontend.
+   - Không bỏ qua transaction và kiểm tra số dư.
+   - Phải đồng bộ thời hạn Plan với API /me và auth middleware.
+===================================================== */
+
 "use strict";
 
 const express = require("express");

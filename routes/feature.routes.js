@@ -1,8 +1,45 @@
 
+/* =====================================================
+   TOOLS HUB — FEATURE PERMISSION ROUTES
+
+   Chức năng:
+   - Cung cấp API kiểm tra quyền sử dụng Feature.
+   - Cung cấp API kích hoạt dùng thử Trial.
+   - Kết nối Feature Service với Frontend.
+   - Xác minh tài khoản trước các thao tác Trial và kiểm tra
+     quyền theo tài khoản.
+
+   API:
+   - GET /feature-access?feature=FEATURE_KEY
+   - POST /activate-feature-trial
+     Body: { feature: "FEATURE_KEY" }
+
+   Middleware:
+   - authMiddleware: bắt buộc đăng nhập và xác minh tài khoản.
+   - feature.service.js: kiểm tra quyền Feature.
+   - tool.permissions.js: cấu hình Plan và Trial.
+
+   Vai trò trong hệ thống quyền:
+   - Feature Access API kiểm tra quyền tài khoản.
+   - Trial API chỉ cho phép tài khoản đã xác minh kích hoạt.
+   - Không trực tiếp cấp quyền Admin.
+   - Không cấp quyền công khai cho Guest qua API tài khoản.
+   - Các API sử dụng tính năng công khai cần được thiết kế
+     riêng để Guest không phải đăng nhập.
+
+   Lưu ý:
+   - Frontend không được tự quyết định kết quả quyền.
+   - Trial phải được kiểm tra và ghi nhận tại Backend.
+   - Các API riêng tư phải tiếp tục yêu cầu xác thực.
+===================================================== */
+
+"use strict";
+
 const express = require("express");
 const router = express.Router();
 
 const authMiddleware = require("../middleware/auth");
+const optionalAuth = require("../middleware/optionalAuth");
 const db = require("../db");
 const permissions = require("../permissions/tool.permissions");
 
@@ -10,21 +47,25 @@ const {
     canAccessFeature
 } = require("../services/feature.service");
 
-/* =====================================
-   ACTIVATE FEATURE TRIAL
-===================================== */
-
+/*
+ * ACTIVATE FEATURE TRIAL
+ * Bắt buộc đăng nhập.
+ */
 router.post(
     "/activate-feature-trial",
     authMiddleware,
     async (req, res) => {
         try {
-            const feature = req.body?.feature;
+            const feature = String(
+                req.body?.feature || ""
+            ).trim();
+
             const config = permissions.features?.[feature];
 
             if (!config) {
                 return res.status(400).json({
-                    error: "Invalid feature"
+                    success: false,
+                    error: "INVALID_FEATURE"
                 });
             }
 
@@ -32,7 +73,8 @@ router.post(
 
             if (!Number.isFinite(trialDays) || trialDays <= 0) {
                 return res.status(400).json({
-                    error: "Trial is not available for this feature"
+                    success: false,
+                    error: "TRIAL_NOT_AVAILABLE"
                 });
             }
 
@@ -53,7 +95,8 @@ router.post(
 
             if (active.length > 0) {
                 return res.status(409).json({
-                    error: "Trial already active"
+                    success: false,
+                    error: "TRIAL_ALREADY_ACTIVE"
                 });
             }
 
@@ -92,38 +135,65 @@ router.post(
             console.error("ACTIVATE TRIAL ERROR:", err);
 
             return res.status(500).json({
-                error: "Unable to activate trial"
+                success: false,
+                error: "TRIAL_ACTIVATION_FAILED"
             });
         }
     }
 );
 
-/* =====================================
-   FEATURE ACCESS
-===================================== */
-
+/*
+ * FEATURE ACCESS
+ * Guest được phép kiểm tra Feature FREE.
+ * Tài khoản đăng nhập được kiểm tra Plan và Trial.
+ * Token sai vẫn bị từ chối.
+ */
 router.get(
     "/feature-access",
-    authMiddleware,
+    optionalAuth,
     async (req, res) => {
         try {
-            const feature = req.query.feature;
+            const feature = String(
+                req.query.feature || ""
+            ).trim();
 
             if (!feature) {
                 return res.status(400).json({
                     allowed: false,
-                    error: "Missing feature"
+                    error: "MISSING_FEATURE"
                 });
             }
 
-            // req.user được authMiddleware lấy từ DB.
+            const config = permissions.features?.[feature];
+
+            if (!config) {
+                return res.status(404).json({
+                    allowed: false,
+                    error: "FEATURE_NOT_FOUND"
+                });
+            }
+
             const allowed = await canAccessFeature(
                 req.user,
                 feature
             );
 
+            const requiredPlan = String(
+                config.requiredPlan || ""
+            ).toLowerCase();
+
+            let reason = "PLAN_REQUIRED";
+
+            if (allowed) {
+                reason = "ALLOWED";
+            } else if (!req.user && requiredPlan !== "free") {
+                reason = "LOGIN_REQUIRED";
+            }
+
             return res.json({
-                allowed: allowed === true
+                allowed: allowed === true,
+                requiredPlan,
+                reason
             });
 
         } catch (err) {
@@ -131,7 +201,7 @@ router.get(
 
             return res.status(500).json({
                 allowed: false,
-                error: "Unable to verify feature access"
+                error: "FEATURE_ACCESS_FAILED"
             });
         }
     }

@@ -1,3 +1,42 @@
+
+/* =====================================================
+   TOOLS HUB — PLAN CONFIGURATION & PUBLIC PLAN ROUTES
+
+   Chức năng:
+   - Khai báo dữ liệu các gói FREE / PRO / VIP.
+   - Quản lý cấp độ, giá, chu kỳ và thời hạn gói.
+   - Cung cấp helper lấy thông tin và tính giá Plan.
+   - Tính ngày kết thúc và số ngày còn lại.
+   - Cung cấp API danh sách Plan và thông tin thanh toán.
+
+   API:
+   - GET /plans
+   - GET /plan-status
+   - POST /create-payment
+
+   Hàm JavaScript Backend:
+   - getPlans()
+   - getPlan(planKey)
+   - getPlanEndDate(user)
+   - getDaysLeft(user)
+   - getPurchaseFlags(user)
+   - getPlanPrice(planKey, cycle)
+   - getPlanEndDateByCycle(user, cycle)
+
+   Vai trò trong hệ thống quyền:
+   - Là nguồn cấu hình cấp độ Plan dùng chung cho Backend.
+   - Feature Service sử dụng PLANS để so sánh cấp độ.
+   - Không tự xác minh tài khoản.
+   - Không tự cấp quyền PRO / VIP.
+   - Không được lấy Plan từ query của Client để cấp quyền.
+
+   Lưu ý bảo mật:
+   - GET /plans chỉ cung cấp thông tin gói công khai.
+   - Trạng thái Plan tài khoản phải lấy từ Database.
+   - Thanh toán và nâng cấp phải được xác minh ở Backend.
+   - Không sử dụng dữ liệu thanh toán giả lập để cấp quyền.
+===================================================== */
+
 const express = require("express");
 const router = express.Router();
 

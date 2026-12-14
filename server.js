@@ -1,4 +1,35 @@
 
+/* =====================================================
+   SHARESELL — MAIN SERVER & API ROUTE REGISTRATION
+
+   Chức năng:
+   - Khởi tạo Express Server và cấu hình CORS.
+   - Đăng ký middleware và các API Routes.
+   - Khởi chạy các Worker, Scheduler và Cron Jobs.
+   - Khởi tạo kết nối và tác vụ Database.
+   - Khởi động HTTP Server.
+
+   Các nhóm API:
+   - Authentication / User / Plan / Feature Access.
+   - Payment / Upgrade / License.
+   - Tools Hub / Marketplace / Affiliate.
+   - Dating / Airdrop / Rewards.
+   - Admin / Contributor.
+
+   Vai trò trong hệ thống quyền:
+   - Là điểm đăng ký và kết nối các Backend Routes.
+   - Quyết định API nào được mount tại đường dẫn nào.
+   - Không tự quyết định quyền FREE / PRO / VIP.
+   - Không thay thế auth middleware và feature service.
+   - Các API tài khoản phải tự xác minh quyền phía Backend.
+
+   Lưu ý:
+   - Không vô hiệu hóa auth middleware toàn cục.
+   - Guest chỉ được truy cập các API công khai được thiết kế cho Guest.
+   - API tài khoản, Trial, thanh toán và dữ liệu cá nhân
+     phải yêu cầu xác thực phù hợp.
+===================================================== */
+
 console.log("SERVER VERSION 2026-06-13-A");
 require("dotenv").config();
 
