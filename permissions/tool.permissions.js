@@ -38,6 +38,10 @@ module.exports = {
 
   features: {
 
+    // =====================
+    // GENERAL PRO / VIP
+    // =====================
+
     proMode: {
       requiredPlan: "pro",
       trialDays: 2
@@ -49,11 +53,13 @@ module.exports = {
     },
 
     exportCSV: {
-    requiredPlan: "vip",
-    trialDays: 0
+      requiredPlan: "vip",
+      trialDays: 0
     },
 
-    // Airdrop Hunter PRO
+    // =====================
+    // AIRDROP HUNTER PRO
+    // =====================
 
     galxeScanner: {
       requiredPlan: "pro",
@@ -85,7 +91,9 @@ module.exports = {
       trialDays: 2
     },
 
-    // Airdrop Hunter VIP
+    // =====================
+    // AIRDROP HUNTER VIP
+    // =====================
 
     aiScore: {
       requiredPlan: "vip",
@@ -116,13 +124,13 @@ module.exports = {
       trialDays: 2
     },
 
-      stockAnalysis: {
+    stockAnalysis: {
       requiredPlan: "pro",
       trialDays: 2
     },
 
-    // csvExport đã tồn tại ở trên
-    // KHÔNG khai báo lần thứ 2
+    // csvExport đã khai báo ở Airdrop Hunter PRO.
+    // Không khai báo lần thứ hai.
 
     // =====================
     // STOCK METRICS VIP
@@ -144,6 +152,29 @@ module.exports = {
     },
 
     watchlistTemplates: {
+      requiredPlan: "vip",
+      trialDays: 1
+    },
+
+    // =====================
+    // PASSWORD GENERATOR PRO
+    // =====================
+
+    password_unique: {
+      requiredPlan: "pro",
+      trialDays: 2
+    },
+
+    password_long_length: {
+      requiredPlan: "pro",
+      trialDays: 2
+    },
+
+    // =====================
+    // PASSWORD GENERATOR VIP
+    // =====================
+
+    password_custom_length: {
       requiredPlan: "vip",
       trialDays: 1
     }
