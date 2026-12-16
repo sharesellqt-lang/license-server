@@ -184,6 +184,45 @@ function getAuthenticatedUserId(req) {
     return positiveId(req.user?.id, "INVALID_USER_ID");
 }
 
+async function requireApprovedAffiliate(req, res, next) {
+    try {
+        const userId = getAuthenticatedUserId(req);
+
+        const applications =
+            await applicationService.getMyApplications(userId);
+
+        const latestApplication = Array.isArray(applications)
+            ? applications[0]
+            : null;
+
+        const isApproved =
+            String(latestApplication?.status || "")
+                .trim()
+                .toLowerCase() === "approved";
+
+        if (!isApproved) {
+            return res.status(403).json({
+                success: false,
+                code: "AFFILIATE_MEMBERSHIP_REQUIRED",
+                message: "Bạn cần có hồ sơ Affiliate được duyệt để sử dụng chức năng này."
+            });
+        }
+
+        return next();
+    } catch (error) {
+        console.error(
+            "[AFFILIATE MEMBERSHIP CHECK ERROR]",
+            error
+        );
+
+        return res.status(500).json({
+            success: false,
+            code: "AFFILIATE_MEMBERSHIP_CHECK_FAILED",
+            message: "Không thể xác minh trạng thái thành viên Affiliate."
+        });
+    }
+}
+
 /* =====================================================
    PUBLIC REDIRECT + CLICK TRACKING
 ===================================================== */
@@ -374,7 +413,7 @@ router.get("/permissions", async (req, res) => {
    Lấy số dư Credits thực tế của User đăng nhập.
 ===================================================== */
 
-router.get("/wallet/me", async (req, res) => {
+router.get("/wallet/me", requireApprovedAffiliate, async (req, res) => {
     try {
         const userId = getAuthenticatedUserId(req);
 
@@ -417,7 +456,7 @@ router.get("/wallet/me", async (req, res) => {
 /* CREATE SHARE LINK */
 
 router.post(
-    "/links",
+    "/links", requireApprovedAffiliate,
     requireContributorPermission("affiliate.link.create"),
     async (req, res) => {
     try {
@@ -437,7 +476,8 @@ router.post(
 
 /* GET MY LINKS */
 
-router.get("/links", async (req, res) => {
+router.get("/links", requireApprovedAffiliate,
+    async (req, res) => {
     try {
         const result = await trackingService.getLinks(
             getAuthenticatedUserId(req),
@@ -480,7 +520,7 @@ router.post(
 ===================================================== */
 
 
-router.get("/orders", async (req, res) => {
+router.get("/orders", requireApprovedAffiliate, async (req, res) => {
     try {
         const userId = getAuthenticatedUserId(req);
         const { page, limit, offset } = pagination(req.query);
@@ -765,7 +805,7 @@ router.get("/orders", async (req, res) => {
 ===================================================== */
 
 
-router.get("/commissions", async (req, res) => {
+router.get("/commissions", requireApprovedAffiliate, async (req, res) => {
     try {
         const userId = getAuthenticatedUserId(req);
         const { page, limit, offset } = pagination(req.query);
