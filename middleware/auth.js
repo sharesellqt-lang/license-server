@@ -1,168 +1,148 @@
 
-/* =====================================================
-   TOOLS HUB — BACKEND AUTHENTICATION MIDDLEWARE
-
-   Chức năng:
-   - Xác minh Bearer JWT từ HTTP Authorization Header.
-   - Kiểm tra JWT_SECRET và tính hợp lệ của token.
-   - Truy vấn tài khoản thực tế từ bảng users.
-   - Xác minh quyền Admin từ bảng admin.
-   - Chuẩn hóa Plan FREE / PRO / VIP.
-   - Tự động hạ Plan về FREE khi hết hạn.
-   - Gắn thông tin tài khoản đã xác minh vào req.user.
-
-   Cách sử dụng trong Backend:
-   - Đăng ký middleware trên các route yêu cầu đăng nhập.
-   - Ví dụ: router.get("/me", authMiddleware, handler).
-   - Route công khai không cần gắn middleware này.
-   - Không sử dụng middleware này để chặn Guest truy cập
-     những tính năng công khai FREE / PRO / VIP.
-
-   Dữ liệu cung cấp cho Controller:
-   - req.user.id
-   - req.user.email
-   - req.user.plan
-   - req.user.expireAt
-   - req.user.isAdmin
-
-   Vai trò trong hệ thống quyền:
-   - Là nguồn xác minh danh tính tài khoản ở Backend.
-   - Plan và Admin được lấy từ Database.
-   - Không tin Plan hoặc quyền Admin do Client truyền lên.
-   - Không tự quyết định quyền truy cập từng tính năng.
-   - Không cấp quyền cho Guest.
-
-   Lưu ý:
-   - Guest sử dụng tính năng công khai không cần JWT.
-   - Các thao tác gắn với tài khoản phải yêu cầu xác thực.
-   - Các route PRO / VIP dành cho tài khoản đăng nhập phải
-     kiểm tra Plan sau khi middleware xác minh thành công.
-===================================================== */
-
 "use strict";
 
-const jwt = require("jsonwebtoken");
-const db = require("../db");
+/* =========================================================
+   TOOLS HUB — AUTHENTICATION MIDDLEWARE
 
-module.exports = async (req, res, next) => {
+   Description:
+   - Verify Bearer JWT
+   - Load user from database
+   - Check subscription expiration
+   - Synchronize expired plans to FREE
+   - Verify administrator status
+   - Attach authenticated user to req.user
+
+   Relationships:
+   - users table
+   - admin table
+   - JWT_SECRET
+   - optionalAuth.js
+   - feature.service.js
+
+   Usage:
+   app.use(authMiddleware)
+   router.get("/protected", authMiddleware, handler)
+
+   Symptoms handled:
+   - Missing or invalid token
+   - Invalid JWT
+   - Missing user
+   - Expired subscription
+   - Database errors
+========================================================= */
+
+const jwt = require("jsonwebtoken");
+const db = require("../config/db");
+
+
+/* =========================================================
+   RESPONSE HELPERS
+========================================================= */
+
+function unauthorized(res, message = "Unauthorized") {
+    return res.status(401).json({
+        success: false,
+        message
+    });
+}
+
+function serverError(res, message = "Internal server error") {
+    return res.status(500).json({
+        success: false,
+        message
+    });
+}
+
+
+/* =========================================================
+   AUTHENTICATION MIDDLEWARE
+========================================================= */
+
+async function authMiddleware(req, res, next) {
     try {
-        // =====================================
-        // 1. AUTH HEADER
-        // =====================================
+
+        /* =====================================================
+           1. VALIDATE AUTHORIZATION HEADER
+        ===================================================== */
 
         const authHeader = req.headers.authorization || "";
-
-        if (!authHeader.trim()) {
-            return res.status(401).json({
-                error: "No token"
-            });
-        }
-
-        // Hỗ trợ Bearer token với nhiều khoảng trắng.
-        const [scheme, token] = authHeader.trim().split(/\s+/);
+        const parts = authHeader.trim().split(/\s+/);
 
         if (
-            scheme?.toLowerCase() !== "bearer" ||
-            !token
+            parts.length !== 2 ||
+            parts[0].toLowerCase() !== "bearer" ||
+            !parts[1]
         ) {
-            return res.status(401).json({
-                error: "Invalid authorization header"
-            });
+            return unauthorized(res, "Invalid authorization header");
         }
 
-        // =====================================
-        // 2. JWT SECRET
-        // =====================================
+        const token = parts[1];
 
-        if (!process.env.JWT_SECRET) {
-            console.error("AUTH ERROR: JWT_SECRET is missing");
 
-            return res.status(500).json({
-                error: "Authentication service is not configured"
-            });
+        /* =====================================================
+           2. VALIDATE JWT SECRET
+        ===================================================== */
+
+        const secret = process.env.JWT_SECRET;
+
+        if (!secret) {
+            console.error("[AUTH] JWT_SECRET is not configured");
+
+            return serverError(res, "Authentication service unavailable");
         }
 
-        // =====================================
-        // 3. VERIFY JWT
-        // =====================================
+
+        /* =====================================================
+           3. VERIFY JWT
+        ===================================================== */
 
         let decoded;
 
         try {
-            decoded = jwt.verify(
-                token,
-                process.env.JWT_SECRET
-            );
-
-        } catch (err) {
-            return res.status(401).json({
-                error: "Invalid or expired token"
-            });
+            decoded = jwt.verify(token, secret);
+        } catch (error) {
+            return unauthorized(res, "Invalid or expired token");
         }
 
         const userId = decoded?.id || decoded?.userId;
 
         if (!userId) {
-            return res.status(401).json({
-                error: "Invalid token"
-            });
+            return unauthorized(res, "Invalid token payload");
         }
 
-        // =====================================
-        // 4. GET REAL USER FROM DATABASE
-        // =====================================
 
-        let rows;
+        /* =====================================================
+           4. LOAD USER
+        ===================================================== */
 
-        try {
-            [rows] = await db.query(
-                `
-                SELECT
-                    id,
-                    email,
-                    plan,
-                    expire_at
-                FROM users
-                WHERE id = ?
-                LIMIT 1
-                `,
-                [userId]
-            );
+        const [userRows] = await db.query(
+            `
+            SELECT
+                id,
+                email,
+                plan,
+                expire_at
+            FROM users
+            WHERE id = ?
+            LIMIT 1
+            `,
+            [userId]
+        );
 
-        } catch (err) {
-            console.error("AUTH DATABASE ERROR:", {
-                message: err.message,
-                code: err.code,
-                errno: err.errno,
-                syscall: err.syscall,
-                fatal: err.fatal,
-                userId
-            });
-
-            return res.status(500).json({
-                error: "Database connection failed"
-            });
+        if (!userRows || userRows.length === 0) {
+            return unauthorized(res, "User not found");
         }
 
-        // =====================================
-        // 5. USER NOT FOUND
-        // =====================================
+        let user = userRows[0];
 
-        if (!rows || rows.length === 0) {
-            return res.status(401).json({
-                error: "User not found"
-            });
-        }
 
-        const user = rows[0];
-
-        // =====================================
-        // 6. VERIFY ADMIN FROM DATABASE
-        // =====================================
+        /* =====================================================
+           5. VERIFY ADMIN
+        ===================================================== */
 
         let isAdmin = false;
 
-        try {
+        if (user.email) {
             const [adminRows] = await db.query(
                 `
                 SELECT id
@@ -173,86 +153,133 @@ module.exports = async (req, res, next) => {
                 [user.email]
             );
 
-            isAdmin = Array.isArray(adminRows) &&
-                adminRows.length > 0;
-
-        } catch (err) {
-            console.error("ADMIN CHECK ERROR:", {
-                message: err.message,
-                code: err.code,
-                userId,
-                email: user.email
-            });
-
-            // Không được âm thầm bỏ qua lỗi xác minh ADMIN.
-            return res.status(500).json({
-                error: "Unable to verify administrator permissions"
-            });
+            isAdmin = Array.isArray(adminRows) && adminRows.length > 0;
         }
 
-        // =====================================
-        // 7. NORMALIZE PLAN
-        // =====================================
 
-        let plan = String(
-            user.plan || "free"
-        ).toLowerCase().trim();
+        /* =====================================================
+           6. NORMALIZE PLAN
+        ===================================================== */
 
-        if (!["free", "pro", "vip"].includes(plan)) {
+        const validPlans = ["free", "pro", "vip"];
+
+        let plan = String(user.plan || "free").toLowerCase().trim();
+
+        if (!validPlans.includes(plan)) {
+            console.error(
+                "[AUTH] Invalid user plan:",
+                user.id,
+                user.plan
+            );
+
             plan = "free";
         }
 
-        // =====================================
-        // 8. AUTO EXPIRE PLAN
-        // =====================================
 
-        if (user.expire_at) {
-            const expireTime = new Date(user.expire_at);
+        /* =====================================================
+           7. CHECK SUBSCRIPTION EXPIRATION
 
-            if (isNaN(expireTime.getTime())) {
-                console.error("INVALID PLAN EXPIRY DATE:", {
-                    userId,
-                    expireAt: user.expire_at
-                });
+           Use database NOW() to avoid timezone differences.
 
-                return res.status(500).json({
-                    error: "Invalid plan expiration data"
-                });
-            }
+           Conditional UPDATE prevents an expired-plan check
+           from overwriting a concurrent subscription renewal.
+        ===================================================== */
 
-            if (expireTime.getTime() <= Date.now()) {
-                try {
-                    await db.query(
+        if (user.expire_at && plan !== "free") {
+
+            const [expiryRows] = await db.query(
+                `
+                SELECT
+                    expire_at,
+                    expire_at <= NOW() AS is_expired
+                FROM users
+                WHERE id = ?
+                LIMIT 1
+                `,
+                [user.id]
+            );
+
+            if (expiryRows && expiryRows.length > 0) {
+
+                const expiry = expiryRows[0];
+
+                if (Number(expiry.is_expired) === 1) {
+
+                    const [updateResult] = await db.query(
                         `
                         UPDATE users
                         SET
                             plan = 'free',
                             expire_at = NULL
                         WHERE id = ?
+                          AND expire_at = ?
+                          AND expire_at <= NOW()
                         `,
-                        [user.id]
+                        [
+                            user.id,
+                            expiry.expire_at
+                        ]
                     );
 
-                    plan = "free";
-                    user.expire_at = null;
+                    /*
+                     * If another request renewed the subscription
+                     * before this UPDATE, affectedRows will be 0.
+                     * Reload the account to avoid using stale data.
+                     */
+                    if (updateResult.affectedRows > 0) {
 
-                } catch (err) {
-                    console.error("PLAN EXPIRY UPDATE ERROR:", {
-                        message: err.message,
-                        code: err.code,
-                        userId: user.id
-                    });
+                        user.plan = "free";
+                        user.expire_at = null;
 
-                    return res.status(500).json({
-                        error: "Unable to update expired plan"
-                    });
+                    } else {
+
+                        const [freshRows] = await db.query(
+                            `
+                            SELECT
+                                id,
+                                email,
+                                plan,
+                                expire_at
+                            FROM users
+                            WHERE id = ?
+                            LIMIT 1
+                            `,
+                            [user.id]
+                        );
+
+                        if (!freshRows || freshRows.length === 0) {
+                            return unauthorized(res, "User not found");
+                        }
+
+                        user = freshRows[0];
+                    }
                 }
             }
         }
 
-        // =====================================
-        // 9. ATTACH VERIFIED USER
-        // =====================================
+
+        /* =====================================================
+           8. NORMALIZE FINAL PLAN
+        ===================================================== */
+
+        plan = String(user.plan || "free").toLowerCase().trim();
+
+        if (!validPlans.includes(plan)) {
+            console.error(
+                "[AUTH] Invalid refreshed user plan:",
+                user.id,
+                user.plan
+            );
+
+            plan = "free";
+        }
+
+
+        /* =====================================================
+           9. ATTACH USER TO REQUEST
+
+           Keep this structure compatible with existing APIs.
+        ===================================================== */
 
         req.user = {
             id: user.id,
@@ -262,21 +289,20 @@ module.exports = async (req, res, next) => {
             isAdmin: isAdmin === true
         };
 
-        // =====================================
-        // 10. NEXT
-        // =====================================
+
+        /* =====================================================
+           10. CONTINUE
+        ===================================================== */
 
         return next();
 
-    } catch (err) {
-        console.error("AUTH MIDDLEWARE ERROR:", {
-            message: err.message,
-            code: err.code,
-            stack: err.stack
-        });
+    } catch (error) {
 
-        return res.status(401).json({
-            error: "Invalid token"
-        });
+        console.error("[AUTH] Authentication middleware error:", error);
+
+        return serverError(res, "Authentication service error");
     }
-};
+}
+
+
+module.exports = authMiddleware;

@@ -3,34 +3,25 @@
    TOOLS HUB — FEATURE PERMISSION ROUTES
 
    Chức năng:
-   - Cung cấp API kiểm tra quyền sử dụng Feature.
-   - Cung cấp API kích hoạt dùng thử Trial.
-   - Kết nối Feature Service với Frontend.
-   - Xác minh tài khoản trước các thao tác Trial và kiểm tra
-     quyền theo tài khoản.
+   - Kiểm tra quyền sử dụng Feature.
+   - Kích hoạt Trial một lần duy nhất.
+   - Chống kích hoạt Trial đồng thời.
+   - Giữ nguyên Backend Feature Service.
+   - Guest được kiểm tra Feature FREE.
+
+   Trial Policy:
+   - proMode: một lần / tài khoản.
+   - vipMode: một lần / tài khoản.
+   - Feature riêng: một lần / Feature / tài khoản.
+   - Trial hết hạn không được kích hoạt lại.
+   - PRO Trial và VIP Trial độc lập.
+
+   Database:
+   - UNIQUE (user_id, feature_key).
 
    API:
    - GET /feature-access?feature=FEATURE_KEY
    - POST /activate-feature-trial
-     Body: { feature: "FEATURE_KEY" }
-
-   Middleware:
-   - authMiddleware: bắt buộc đăng nhập và xác minh tài khoản.
-   - feature.service.js: kiểm tra quyền Feature.
-   - tool.permissions.js: cấu hình Plan và Trial.
-
-   Vai trò trong hệ thống quyền:
-   - Feature Access API kiểm tra quyền tài khoản.
-   - Trial API chỉ cho phép tài khoản đã xác minh kích hoạt.
-   - Không trực tiếp cấp quyền Admin.
-   - Không cấp quyền công khai cho Guest qua API tài khoản.
-   - Các API sử dụng tính năng công khai cần được thiết kế
-     riêng để Guest không phải đăng nhập.
-
-   Lưu ý:
-   - Frontend không được tự quyết định kết quả quyền.
-   - Trial phải được kiểm tra và ghi nhận tại Backend.
-   - Các API riêng tư phải tiếp tục yêu cầu xác thực.
 ===================================================== */
 
 "use strict";
@@ -41,24 +32,44 @@ const router = express.Router();
 const authMiddleware = require("../middleware/auth");
 const optionalAuth = require("../middleware/optionalAuth");
 const db = require("../db");
+
 const permissions = require("../permissions/tool.permissions");
 
 const {
     canAccessFeature
 } = require("../services/feature.service");
 
-/*
- * ACTIVATE FEATURE TRIAL
- * Bắt buộc đăng nhập.
- */
+
+/* =====================================================
+   ACTIVATE FEATURE TRIAL
+
+   - Bắt buộc đăng nhập.
+   - Mỗi Feature chỉ được Trial một lần.
+   - Kiểm tra toàn bộ lịch sử Trial.
+   - UNIQUE INDEX chống kích hoạt đồng thời.
+===================================================== */
+
 router.post(
     "/activate-feature-trial",
     authMiddleware,
     async (req, res) => {
+
         try {
+
+            // =====================================
+            // 1. VALIDATE FEATURE
+            // =====================================
+
             const feature = String(
                 req.body?.feature || ""
             ).trim();
+
+            if (!feature) {
+                return res.status(400).json({
+                    success: false,
+                    error: "INVALID_FEATURE"
+                });
+            }
 
             const config = permissions.features?.[feature];
 
@@ -69,61 +80,127 @@ router.post(
                 });
             }
 
-            const trialDays = Number(config.trialDays || 0);
+            // =====================================
+            // 2. VALIDATE TRIAL CONFIG
+            // =====================================
 
-            if (!Number.isFinite(trialDays) || trialDays <= 0) {
+            const trialDays = Number(config.trialDays);
+
+            if (
+                !Number.isSafeInteger(trialDays) ||
+                trialDays <= 0
+            ) {
                 return res.status(400).json({
                     success: false,
                     error: "TRIAL_NOT_AVAILABLE"
                 });
             }
 
-            const userId = req.user.id;
+            const requiredPlan = String(
+                config.requiredPlan || ""
+            ).trim().toLowerCase();
 
-            const [active] = await db.query(
+            if (!["pro", "vip"].includes(requiredPlan)) {
+                return res.status(400).json({
+                    success: false,
+                    error: "INVALID_FEATURE"
+                });
+            }
+
+            // =====================================
+            // 3. VALIDATE USER
+            // =====================================
+
+            const userId = req.user?.id;
+
+            if (!userId) {
+                return res.status(401).json({
+                    success: false,
+                    error: "LOGIN_REQUIRED"
+                });
+            }
+
+            // =====================================
+            // 4. CHECK TRIAL HISTORY
+            // =====================================
+
+            const [trialRows] = await db.query(
                 `
                 SELECT id
                 FROM user_feature_trials
                 WHERE user_id = ?
                   AND feature_key = ?
-                  AND is_active = 1
-                  AND expires_at > NOW()
                 LIMIT 1
                 `,
-                [userId, feature]
+                [
+                    userId,
+                    feature
+                ]
             );
 
-            if (active.length > 0) {
+            if (
+                Array.isArray(trialRows) &&
+                trialRows.length > 0
+            ) {
                 return res.status(409).json({
                     success: false,
-                    error: "TRIAL_ALREADY_ACTIVE"
+                    error: "TRIAL_ALREADY_USED"
                 });
             }
+
+            // =====================================
+            // 5. CALCULATE EXPIRATION
+            // =====================================
 
             const expiresAt = new Date(
                 Date.now() + trialDays * 86400000
             );
 
-            await db.query(
-                `
-                INSERT INTO user_feature_trials
-                (
-                    user_id,
-                    feature_key,
-                    required_plan,
-                    activated_at,
-                    expires_at,
-                    is_active
-                )
-                VALUES (?, ?, ?, NOW(), ?, 1)
-                `,
-                [
-                    userId,
-                    feature,
-                    config.requiredPlan,
-                    expiresAt
-                ]
-            );
+            // =====================================
+            // 6. INSERT TRIAL
+            // =====================================
+
+            try {
+
+                await db.query(
+                    `
+                    INSERT INTO user_feature_trials
+                    (
+                        user_id,
+                        feature_key,
+                        required_plan,
+                        activated_at,
+                        expires_at,
+                        is_active
+                    )
+                    VALUES (?, ?, ?, NOW(), ?, 1)
+                    `,
+                    [
+                        userId,
+                        feature,
+                        requiredPlan,
+                        expiresAt
+                    ]
+                );
+
+            } catch (err) {
+
+                // UNIQUE INDEX bảo vệ trường hợp
+                // nhiều request kích hoạt đồng thời.
+
+                if (err.code === "ER_DUP_ENTRY") {
+                    return res.status(409).json({
+                        success: false,
+                        error: "TRIAL_ALREADY_USED"
+                    });
+                }
+
+                throw err;
+            }
+
+            // =====================================
+            // 7. SUCCESS
+            // =====================================
 
             return res.json({
                 success: true,
@@ -132,6 +209,7 @@ router.post(
             });
 
         } catch (err) {
+
             console.error("ACTIVATE TRIAL ERROR:", err);
 
             return res.status(500).json({
@@ -142,17 +220,27 @@ router.post(
     }
 );
 
-/*
- * FEATURE ACCESS
- * Guest được phép kiểm tra Feature FREE.
- * Tài khoản đăng nhập được kiểm tra Plan và Trial.
- * Token sai vẫn bị từ chối.
- */
+
+/* =====================================================
+   FEATURE ACCESS
+
+   - Guest được kiểm tra Feature FREE.
+   - Tài khoản được kiểm tra Plan và Trial.
+   - Token sai hoặc hết hạn bị từ chối.
+   - Backend là nguồn quyết định quyền.
+===================================================== */
+
 router.get(
     "/feature-access",
     optionalAuth,
     async (req, res) => {
+
         try {
+
+            // =====================================
+            // 1. VALIDATE FEATURE
+            // =====================================
+
             const feature = String(
                 req.query.feature || ""
             ).trim();
@@ -173,20 +261,32 @@ router.get(
                 });
             }
 
+            // =====================================
+            // 2. CHECK BACKEND PERMISSION
+            // =====================================
+
             const allowed = await canAccessFeature(
                 req.user,
                 feature
             );
 
+            // =====================================
+            // 3. BUILD RESPONSE
+            // =====================================
+
             const requiredPlan = String(
                 config.requiredPlan || ""
-            ).toLowerCase();
+            ).trim().toLowerCase();
 
             let reason = "PLAN_REQUIRED";
 
-            if (allowed) {
+            if (allowed === true) {
                 reason = "ALLOWED";
-            } else if (!req.user && requiredPlan !== "free") {
+
+            } else if (
+                !req.user &&
+                requiredPlan !== "free"
+            ) {
                 reason = "LOGIN_REQUIRED";
             }
 
@@ -197,6 +297,7 @@ router.get(
             });
 
         } catch (err) {
+
             console.error("FEATURE ACCESS ERROR:", err);
 
             return res.status(500).json({
@@ -206,5 +307,6 @@ router.get(
         }
     }
 );
+
 
 module.exports = router;
