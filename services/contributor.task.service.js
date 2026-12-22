@@ -4,6 +4,8 @@
 const db = require("../db");
 const rewardsLedger = require("./rewards.ledger.service");
 const { writeAudit } = require("./contributor.audit.service");
+const evidenceFileService =
+    require("./contributor.submission.file.service");
 
 const MAX_CREDITS = BigInt("18446744073709551615");
 const MAX_CONTENT_LENGTH = 100000;
@@ -747,10 +749,36 @@ async function cancelAssignment(userId, assignmentId, reason = null, audit = {})
     }
 }
 
-
-async function submitWork(userId, assignmentId, data, audit = {}) {
+// ========================================
+// SUBMIT WORK
+//
+// Description:
+// - Nhận nội dung và một ảnh bằng chứng.
+// - Upload ảnh lên storage local/R2.
+// - Lưu metadata và tạo scan job.
+// - Chỉ cho phép nộp lại khi submission trước
+//   bị rejected hoặc revision_requested.
+//
+// Relationships:
+// - contributor_submission_files
+// - marketplace_file_scans
+// - marketplace_file_scan_jobs
+//
+// Usage:
+// submitWork(userId, assignmentId, data, audit, evidenceFile)
+// ========================================
+async function submitWork(
+    userId,
+    assignmentId,
+    data,
+    audit = {},
+    evidenceFile = null
+) {
     userId = positiveId(userId, "INVALID_USER_ID");
-    assignmentId = positiveId(assignmentId, "INVALID_ASSIGNMENT_ID");
+    assignmentId = positiveId(
+        assignmentId,
+        "INVALID_ASSIGNMENT_ID"
+    );
 
     validateObject(data);
 
@@ -760,43 +788,35 @@ async function submitWork(userId, assignmentId, data, audit = {}) {
         throw new Error("SUBMISSION_CONTENT_REQUIRED");
     }
 
-    let attachments = data.attachmentUrls ?? [];
-
-    if (!Array.isArray(attachments) || attachments.length > 20) {
-        throw new Error("INVALID_ATTACHMENTS");
+    if (!evidenceFile) {
+        throw new Error("EVIDENCE_FILE_REQUIRED");
     }
 
-    attachments = attachments.map(url => {
-        if (typeof url !== "string" || url.length > 2048) {
-            throw new Error("INVALID_ATTACHMENT_URL");
-        }
-
-        let parsed;
-
-        try {
-            parsed = new URL(url);
-        } catch {
-            throw new Error("INVALID_ATTACHMENT_URL");
-        }
-
-        if (!["https:", "http:"].includes(parsed.protocol)) {
-            throw new Error("INVALID_ATTACHMENT_URL");
-        }
-
-        return url;
-    });
-
-    const conn = await db.getConnection();
+    let uploaded = null;
+    let conn = null;
+    let transactionStarted = false;
+    let committed = false;
 
     try {
+        // Upload object trước transaction.
+        // Nếu transaction thất bại sẽ xóa object này.
+        uploaded = await evidenceFileService.uploadEvidenceObject(
+            evidenceFile
+        );
+
+        conn = await db.getConnection();
+
         await conn.beginTransaction();
+        transactionStarted = true;
 
         const [assignments] = await conn.execute(
             `SELECT a.id, a.task_id, a.status,
                     t.status AS task_status, t.deadline
              FROM contributor_task_assignments a
-             JOIN contributor_tasks t ON t.id = a.task_id
-             WHERE a.id = ? AND a.user_id = ?
+             JOIN contributor_tasks t
+                 ON t.id = a.task_id
+             WHERE a.id = ?
+               AND a.user_id = ?
              LIMIT 1
              FOR UPDATE`,
             [assignmentId, userId]
@@ -839,23 +859,42 @@ async function submitWork(userId, assignmentId, data, audit = {}) {
         let attemptNo = 1;
 
         if (previous.length) {
-            if (previous[0].status !== "revision_requested") {
+            const previousStatus = previous[0].status;
+
+            if (
+                !["rejected", "revision_requested"].includes(
+                    previousStatus
+                )
+            ) {
                 throw new Error("REVISION_NOT_REQUESTED");
             }
 
             attemptNo = Number(previous[0].attempt_no) + 1;
         }
 
-        const [result] = await conn.execute(
+       const [result] = await conn.execute(
             `INSERT INTO contributor_submissions (
-                assignment_id, attempt_no, content, attachment_urls
-            ) VALUES (?, ?, ?, ?)`,
+                assignment_id,
+                attempt_no,
+                content,
+                attachment_urls,
+                evidence_required
+            ) VALUES (?, ?, ?, ?, 1)`,
             [
                 assignmentId,
                 attemptNo,
                 content,
-                JSON.stringify(attachments)
+                JSON.stringify([])
             ]
+        );
+
+        const submissionId = Number(result.insertId);
+
+        // Ghi metadata và tạo scan job trong cùng transaction.
+        const evidence = await evidenceFileService.insertEvidenceMetadata(
+            conn,
+            submissionId,
+            uploaded.metadata
         );
 
         await conn.execute(
@@ -867,31 +906,80 @@ async function submitWork(userId, assignmentId, data, audit = {}) {
 
         await writeAudit(conn, auditData(
             userId,
-            attemptNo === 1 ? "submission.created" : "submission.resubmitted",
+            attemptNo === 1
+                ? "submission.created"
+                : "submission.resubmitted",
             "contributor_submission",
-            result.insertId,
+            submissionId,
             null,
             {
                 assignmentId,
                 attemptNo,
-                status: "submitted"
+                status: "submitted",
+                evidenceFileId: evidence.id,
+                evidenceScanStatus: "pending"
             },
             audit
         ));
 
         await conn.commit();
+        committed = true;
 
         return {
-            submissionId: result.insertId,
+            submissionId,
             assignmentId,
             attemptNo,
-            status: "submitted"
+            status: "submitted",
+            evidence: {
+                id: evidence.id,
+                mimeType: evidence.mimeType,
+                fileSize: evidence.fileSize,
+                scanStatus: "pending"
+            }
         };
+
     } catch (err) {
-        await conn.rollback();
+        if (conn && transactionStarted && !committed) {
+            try {
+                await conn.rollback();
+            } catch (rollbackError) {
+                console.error(
+                    "[CONTRIBUTOR SUBMISSION ROLLBACK]",
+                    rollbackError
+                );
+            }
+        }
+
+        if (uploaded && !committed) {
+            try {
+                await uploaded.cleanup();
+            } catch (cleanupError) {
+                console.error(
+                    "[CONTRIBUTOR EVIDENCE STORAGE CLEANUP]",
+                    cleanupError
+                );
+            }
+        }
+
         throw err;
+
     } finally {
-        conn.release();
+        if (conn) {
+            conn.release();
+        }
+
+        if (evidenceFile) {
+            try {
+                await evidenceFileService.removeTempFile(
+                    evidenceFile
+                );
+            } catch (cleanupError) {
+                console.error(
+                    "[CONTRIBUTOR EVIDENCE TEMP CLEANUP]",
+                    cleanupError
+                );
+            }
+        }
     }
 }
 
@@ -939,55 +1027,72 @@ async function getMySubmissions(userId) {
     userId = positiveId(userId, "INVALID_USER_ID");
 
     const [rows] = await db.execute(
-        `SELECT s.id, s.assignment_id, s.attempt_no,
-                s.content, s.attachment_urls, s.status,
-                s.submitted_at, s.reviewed_at,
-                t.title AS task_title,
-                (
-                    SELECT r.feedback
-                    FROM contributor_reviews r
-                    WHERE r.submission_id = s.id
-                    ORDER BY r.id DESC
-                    LIMIT 1
-                ) AS feedback,
-                (
-                    SELECT r.decision
-                    FROM contributor_reviews r
-                    WHERE r.submission_id = s.id
-                    ORDER BY r.id DESC
-                    LIMIT 1
-                ) AS review_decision
+        `SELECT
+            s.id,
+            s.assignment_id,
+            s.attempt_no,
+            s.content,
+            s.attachment_urls,
+            s.status,
+            s.submitted_at,
+            s.reviewed_at,
+            t.title AS task_title,
+
+            cf.id AS evidence_file_id,
+            cf.original_name AS evidence_original_name,
+            cf.mime_type AS evidence_mime_type,
+            cf.file_size AS evidence_file_size,
+            fs.scan_status AS evidence_scan_status,
+
+            (
+                SELECT r.feedback
+                FROM contributor_reviews r
+                WHERE r.submission_id = s.id
+                ORDER BY r.id DESC
+                LIMIT 1
+            ) AS feedback,
+
+            (
+                SELECT r.decision
+                FROM contributor_reviews r
+                WHERE r.submission_id = s.id
+                ORDER BY r.id DESC
+                LIMIT 1
+            ) AS review_decision
+
          FROM contributor_submissions s
+
          JOIN contributor_task_assignments a
             ON a.id = s.assignment_id
-         JOIN contributor_tasks t ON t.id = a.task_id
+
+         JOIN contributor_tasks t
+            ON t.id = a.task_id
+
+         LEFT JOIN contributor_submission_files cf
+            ON cf.id = (
+                SELECT MAX(cf2.id)
+                FROM contributor_submission_files cf2
+                WHERE cf2.submission_id = s.id
+            )
+
+         LEFT JOIN marketplace_file_scans fs
+            ON fs.storage_key = cf.storage_key
+
          WHERE a.user_id = ?
+
          ORDER BY s.id DESC`,
         [userId]
     );
 
-    return rows.map(row => {
-        let attachmentUrls = [];
-
-        try {
-            attachmentUrls = row.attachment_urls
-                ? JSON.parse(row.attachment_urls)
-                : [];
-        } catch {
-            attachmentUrls = [];
-        }
-
-        return {
-            ...row,
-            attachment_urls: attachmentUrls
-        };
-    });
+    return rows.map(formatSubmissionRow);
 }
-
 
 async function getAdminSubmissions(query = {}) {
     const page = Math.max(1, parseInt(query.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 20));
+    const limit = Math.min(
+        100,
+        Math.max(1, parseInt(query.limit, 10) || 20)
+    );
     const offset = (page - 1) * limit;
 
     const conditions = [];
@@ -1002,15 +1107,21 @@ async function getAdminSubmissions(query = {}) {
 
     if (query.status) {
         const status = String(query.status).trim();
+
         if (!allowedStatuses.includes(status)) {
             throw new Error("INVALID_DATA");
         }
+
         conditions.push("s.status = ?");
         params.push(status);
     }
 
     if (query.taskId) {
-        const taskId = positiveId(query.taskId, "INVALID_TASK_ID");
+        const taskId = positiveId(
+            query.taskId,
+            "INVALID_TASK_ID"
+        );
+
         conditions.push("a.task_id = ?");
         params.push(taskId);
     }
@@ -1022,10 +1133,13 @@ async function getAdminSubmissions(query = {}) {
     const [[count]] = await db.execute(
         `SELECT COUNT(*) AS total
          FROM contributor_submissions s
+
          JOIN contributor_task_assignments a
             ON a.id = s.assignment_id
+
          JOIN contributor_tasks t
             ON t.id = a.task_id
+
          ${where}`,
         params
     );
@@ -1041,11 +1155,20 @@ async function getAdminSubmissions(query = {}) {
             s.submitted_at,
             s.reviewed_at,
             s.reward_transaction_id,
+
             a.user_id AS contributor_user_id,
             a.status AS assignment_status,
             a.task_id,
+
             t.title AS task_title,
             t.reward_credits,
+
+            cf.id AS evidence_file_id,
+            cf.original_name AS evidence_original_name,
+            cf.mime_type AS evidence_mime_type,
+            cf.file_size AS evidence_file_size,
+            fs.scan_status AS evidence_scan_status,
+
             (
                 SELECT r.feedback
                 FROM contributor_reviews r
@@ -1053,6 +1176,7 @@ async function getAdminSubmissions(query = {}) {
                 ORDER BY r.id DESC
                 LIMIT 1
             ) AS feedback,
+
             (
                 SELECT r.decision
                 FROM contributor_reviews r
@@ -1060,6 +1184,7 @@ async function getAdminSubmissions(query = {}) {
                 ORDER BY r.id DESC
                 LIMIT 1
             ) AS review_decision,
+
             (
                 SELECT r.reviewer_user_id
                 FROM contributor_reviews r
@@ -1067,13 +1192,29 @@ async function getAdminSubmissions(query = {}) {
                 ORDER BY r.id DESC
                 LIMIT 1
             ) AS reviewer_user_id
+
          FROM contributor_submissions s
+
          JOIN contributor_task_assignments a
             ON a.id = s.assignment_id
+
          JOIN contributor_tasks t
             ON t.id = a.task_id
+
+         LEFT JOIN contributor_submission_files cf
+            ON cf.id = (
+                SELECT MAX(cf2.id)
+                FROM contributor_submission_files cf2
+                WHERE cf2.submission_id = s.id
+            )
+
+         LEFT JOIN marketplace_file_scans fs
+            ON fs.storage_key = cf.storage_key
+
          ${where}
+
          ORDER BY s.id DESC
+
          LIMIT ? OFFSET ?`,
         [...params, limit, offset]
     );
@@ -1081,22 +1222,8 @@ async function getAdminSubmissions(query = {}) {
     const total = Number(count.total);
 
     return {
-        submissions: rows.map(row => {
-            let attachmentUrls = [];
+        submissions: rows.map(formatSubmissionRow),
 
-            try {
-                attachmentUrls = row.attachment_urls
-                    ? JSON.parse(row.attachment_urls)
-                    : [];
-            } catch {
-                attachmentUrls = [];
-            }
-
-            return {
-                ...row,
-                attachment_urls: attachmentUrls
-            };
-        }),
         pagination: {
             page,
             limit,
@@ -1106,6 +1233,48 @@ async function getAdminSubmissions(query = {}) {
     };
 }
 
+/* =========================================
+   FORMAT SUBMISSION EVIDENCE
+   - Chuẩn hóa attachment_urls.
+   - Đóng gói metadata ảnh minh chứng.
+   - Không trả storage_key hoặc file_hash.
+========================================= */
+function formatSubmissionRow(row) {
+    let attachmentUrls = [];
+
+    try {
+        attachmentUrls = row.attachment_urls
+            ? JSON.parse(row.attachment_urls)
+            : [];
+    } catch {
+        attachmentUrls = [];
+    }
+
+    const evidence = row.evidence_file_id
+        ? {
+            id: row.evidence_file_id,
+            original_name: row.evidence_original_name,
+            mime_type: row.evidence_mime_type,
+            file_size: Number(row.evidence_file_size),
+            scan_status: row.evidence_scan_status || null
+        }
+        : null;
+
+    const {
+        evidence_file_id,
+        evidence_original_name,
+        evidence_mime_type,
+        evidence_file_size,
+        evidence_scan_status,
+        ...submission
+    } = row;
+
+    return {
+        ...submission,
+        attachment_urls: attachmentUrls,
+        evidence
+    };
+}
 async function reviewSubmission(reviewerId, submissionId, data = {}, audit = {}) {
     reviewerId = positiveId(reviewerId, "INVALID_REVIEWER_ID");
     submissionId = positiveId(submissionId, "INVALID_SUBMISSION_ID");
@@ -1138,6 +1307,7 @@ async function reviewSubmission(reviewerId, submissionId, data = {}, audit = {})
                 s.attempt_no,
                 s.status AS submission_status,
                 s.reward_transaction_id,
+                s.evidence_required,
                 a.user_id AS contributor_user_id,
                 a.status AS assignment_status,
                 a.task_id,
@@ -1174,6 +1344,48 @@ async function reviewSubmission(reviewerId, submissionId, data = {}, audit = {})
 
         if (submission.reward_transaction_id != null) {
             throw new Error("REWARD_ALREADY_GRANTED");
+        }
+
+        // Kiểm tra ảnh minh chứng.
+        // Submission lịch sử có evidence_required = 0 vẫn tương thích.
+        // Submission mới bắt buộc có đúng một ảnh đã được scanner xác nhận clean.
+        const [evidenceFiles] = await conn.execute(
+            `SELECT
+                cf.id,
+                cf.storage_provider,
+                fs.scan_status
+            FROM contributor_submission_files cf
+            LEFT JOIN marketplace_file_scans fs
+                ON fs.storage_key = cf.storage_key
+            WHERE cf.submission_id = ?
+            ORDER BY cf.id ASC
+            FOR UPDATE`,
+            [submissionId]
+        );
+
+        if (Number(submission.evidence_required) === 1) {
+            if (evidenceFiles.length !== 1) {
+                throw new Error("EVIDENCE_REQUIRED");
+            }
+
+            const evidence = evidenceFiles[0];
+
+            if (!["local", "r2"].includes(evidence.storage_provider)) {
+                throw new Error("INVALID_STORAGE_PROVIDER");
+            }
+
+            if (evidence.scan_status !== "clean") {
+                throw new Error("EVIDENCE_NOT_READY");
+            }
+        } else if (evidenceFiles.length > 0) {
+            // Nếu submission lịch sử có ảnh thì ảnh đó vẫn phải sạch.
+            if (
+                evidenceFiles.length !== 1 ||
+                !["local", "r2"].includes(evidenceFiles[0].storage_provider) ||
+                evidenceFiles[0].scan_status !== "clean"
+            ) {
+                throw new Error("EVIDENCE_NOT_READY");
+            }
         }
 
         const [reviewResult] = await conn.execute(
@@ -1227,11 +1439,12 @@ async function reviewSubmission(reviewerId, submissionId, data = {}, audit = {})
             );
         }
 
-        if (decision === "rejected") {
+       if (decision === "rejected") {
             await conn.execute(
                 `UPDATE contributor_task_assignments
-                 SET status = 'rejected'
-                 WHERE id = ?`,
+                SET status = 'accepted',
+                    completed_at = NULL
+                WHERE id = ?`,
                 [submission.assignment_id]
             );
         }
@@ -1269,10 +1482,10 @@ async function reviewSubmission(reviewerId, submissionId, data = {}, audit = {})
                     ? rewardResult.transactionId
                     : null,
                 assignmentStatus: decision === "approved"
-                    ? "completed"
-                    : decision === "rejected"
-                        ? "rejected"
-                        : "submitted"
+                ? "completed"
+                : decision === "rejected"
+                    ? "accepted"
+                    : "submitted"
             },
             audit
         ));

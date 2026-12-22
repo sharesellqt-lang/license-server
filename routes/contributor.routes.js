@@ -11,7 +11,11 @@ const requireContributorPermission =
 const taskService = require("../services/contributor.task.service");
 const referralService = require("../services/rewards.referral.service");
 const rbacService = require("../services/contributor.rbac.admin.service");
-
+const {
+    handleEvidenceUpload
+} = require("../middleware/contributor.evidence.upload");
+const evidenceFileService =
+    require("../services/contributor.submission.file.service");
 function handleError(res, err, label) {
     console.error(`[CONTRIBUTOR ${label}]`, err);
 
@@ -46,7 +50,17 @@ function handleError(res, err, label) {
         REWARD_ALREADY_GRANTED: 409,
         ASSIGNMENT_NOT_REVIEWABLE: 409,
 
-        SELF_REVIEW_NOT_ALLOWED: 403
+        SELF_REVIEW_NOT_ALLOWED: 403,
+                // Evidence upload
+        EVIDENCE_FILE_REQUIRED: 400,
+        EVIDENCE_FILE_TOO_LARGE: 400,
+        EVIDENCE_FILE_LIMIT: 400,
+        INVALID_EVIDENCE_TYPE: 400,
+        INVALID_EVIDENCE_SIGNATURE: 400,
+        INVALID_EVIDENCE_FILE: 400,
+        INVALID_STORAGE_PROVIDER: 500,
+        EVIDENCE_NOT_FOUND: 404,
+        EVIDENCE_NOT_READY: 409,
     };
 
     const status = errors[err.message] || 500;
@@ -166,21 +180,30 @@ router.post(
     "/assignments/:id/submit",
     auth,
     requireContributorPermission("submission.create"),
+    handleEvidenceUpload,
+    (err, req, res, next) => {
+        if (err) {
+            return handleError(res, err, "EVIDENCE UPLOAD");
+        }
+
+        next();
+    },
     async (req, res) => {
         try {
             const result = await taskService.submitWork(
                 req.user.id,
                 req.params.id,
                 req.body,
-                getAuditInfo(req)
+                getAuditInfo(req),
+                req.file
             );
 
-            return res.status(201).json({
+            return res.json({
                 success: true,
-                submission: result
+                data: result
             });
         } catch (err) {
-            return handleError(res, err, "SUBMIT WORK");
+            return handleError(res, err, "SUBMIT_WORK");
         }
     }
 );
@@ -209,6 +232,67 @@ router.post(
     }
 );
 
+// GET /api/contributor/submissions/:id/evidence
+// Chỉ người có quyền submission.review được xem ảnh minh chứng.
+router.get(
+    "/submissions/:id/evidence",
+    auth,
+    requireContributorPermission("submission.review"),
+    async (req, res) => {
+        try {
+            const evidence =
+                await evidenceFileService.getCleanEvidence(
+                    req.params.id
+                );
+
+            res.setHeader(
+                "Content-Type",
+                evidence.mimeType
+            );
+
+            res.setHeader(
+                "Content-Length",
+                String(evidence.fileSize)
+            );
+
+            res.setHeader(
+                "Content-Disposition",
+                "inline; filename=\"evidence\""
+            );
+
+            res.setHeader(
+                "Cache-Control",
+                "private, no-store, max-age=0"
+            );
+
+            res.setHeader("X-Content-Type-Options", "nosniff");
+
+            evidence.stream.on("error", err => {
+                console.error("[CONTRIBUTOR EVIDENCE STREAM]", err);
+
+                if (!res.headersSent) {
+                    return res.status(500).json({
+                        success: false,
+                        error: "CONTRIBUTOR_OPERATION_FAILED"
+                    });
+                }
+
+                res.destroy(err);
+
+                res.destroy(err);
+            });
+
+            evidence.stream.pipe(res);
+
+        } catch (err) {
+            return handleError(
+                res,
+                err,
+                "VIEW SUBMISSION EVIDENCE"
+            );
+        }
+    }
+);
 // GET /api/contributor/my-assignments
 router.get(
     "/my-assignments",

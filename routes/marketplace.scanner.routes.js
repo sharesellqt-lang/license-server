@@ -207,14 +207,12 @@ router.get(
         try {
             await pipeline(object.body, res);
         } catch (err) {
-            console.error("[SCANNER FILE STREAM ERROR]", err.message);
+            console.error(
+                "[SCANNER FILE STREAM ERROR]",
+                err.message
+            );
 
-            if (!res.headersSent) {
-                res.status(500).json({
-                    success: false,
-                    error: "SCANNER_FILE_STREAM_FAILED"
-                });
-            } else {
+            if (!res.destroyed) {
                 res.destroy(err);
             }
         }
@@ -235,16 +233,18 @@ router.post(
             });
         }
 
+       const body = req.body || {};
+
         const result = await scannerService.completeJob(
             req.scanner.id,
             Number(req.params.id),
             {
-                result: req.body.result,
-                fileHash: req.body.fileHash,
-                clamavVersion: req.body.clamavVersion,
-                scanEngine: req.body.scanEngine,
-                signatureVersion: req.body.signatureVersion,
-                details: req.body.details
+                result: body.result,
+                fileHash: body.fileHash,
+                clamavVersion: body.clamavVersion,
+                scanEngine: body.scanEngine,
+                signatureVersion: body.signatureVersion,
+                details: body.details
             }
         );
 
@@ -268,7 +268,7 @@ router.post(
         const result = await scannerService.failJob(
             req.scanner.id,
             Number(req.params.id),
-            req.body.errorCode
+            (req.body || {}).errorCode
         );
 
         return res.json(result);
@@ -288,12 +288,20 @@ const knownErrors = {
     INVALID_SCAN_CONFIG: 400,
     INVALID_SCAN_RESULT: 400,
     INVALID_SCAN_FILE_HASH: 400,
+
     SCANNER_NOT_AVAILABLE: 403,
+
     SCAN_JOB_NOT_AVAILABLE: 409,
     SCAN_RECORD_NOT_FOUND: 409,
     SCAN_FILE_HASH_MISSING: 409,
     SCAN_FILE_HASH_MISMATCH: 409,
-    SCAN_FILE_HASH_CONFLICT: 409
+    SCAN_FILE_HASH_CONFLICT: 409,
+
+    SCAN_FILE_SOURCE_NOT_FOUND: 404,
+    SCAN_STORAGE_PROVIDER_CONFLICT: 409,
+    SCAN_STORAGE_PROVIDER_MISSING: 409,
+
+    STORAGE_OBJECT_NOT_FOUND: 404
 };
 
 

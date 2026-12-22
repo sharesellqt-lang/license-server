@@ -10,6 +10,8 @@ const requireContributorPermission =
 
 const rbacService = require("../services/contributor.rbac.admin.service");
 const taskService = require("../services/contributor.task.service");
+const evidenceFileService =
+    require("../services/contributor.submission.file.service");
 const memberService = require("../services/contributor.member.admin.service");
 const auditService = require("../services/contributor.audit.admin.service");
 const referralAdminService = require("../services/rewards.referral.admin.service");
@@ -63,6 +65,7 @@ function handleError(res, err, label = "ADMIN") {
         TASK_NOT_FOUND: 404,
         ASSIGNMENT_NOT_FOUND: 404,
         SUBMISSION_NOT_FOUND: 404,
+        EVIDENCE_NOT_FOUND: 404,
 
         // 409 – Conflict
         TASK_CANNOT_BE_PUBLISHED: 409,
@@ -73,6 +76,7 @@ function handleError(res, err, label = "ADMIN") {
         TASK_INVALID_STATUS: 409,
         TASK_DEADLINE_PASSED: 409,
         TASK_CLOSED: 409,
+        EVIDENCE_NOT_READY: 409,
         MAX_PARTICIPANTS_BELOW_CURRENT: 409,
         ASSIGNMENT_NOT_SUBMITTABLE: 409,
         REVISION_NOT_REQUESTED: 409,
@@ -398,6 +402,57 @@ router.get(
     }
 );
 
+// GET /api/contributor/admin/submissions/:id/evidence
+// Chỉ cho phép xem ảnh minh chứng sau khi scanner xác nhận clean.
+router.get(
+    "/submissions/:id/evidence",
+    requireContributorPermission("submission.review"),
+    async (req, res) => {
+        try {
+            const evidence = await evidenceFileService.getCleanEvidence(
+                req.params.id
+            );
+
+            const allowedMimeTypes = new Set([
+                "image/jpeg",
+                "image/png",
+                "image/webp"
+            ]);
+
+            if (!allowedMimeTypes.has(evidence.mimeType)) {
+                throw new Error("INVALID_EVIDENCE_TYPE");
+            }
+
+            res.set({
+                "Content-Type": evidence.mimeType,
+                "Content-Length": String(evidence.fileSize),
+                "Content-Disposition": 'inline; filename="evidence"',
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff"
+            });
+
+            evidence.stream.on("error", err => {
+                console.error(
+                    "[CONTRIBUTOR ADMIN EVIDENCE STREAM]",
+                    err
+                );
+
+                if (!res.headersSent) {
+                    res.status(500).json({
+                        success: false,
+                        error: "CONTRIBUTOR_OPERATION_FAILED"
+                    });
+                } else {
+                    res.destroy(err);
+                }
+            });
+
+            evidence.stream.pipe(res);
+        } catch (err) {
+            return handleError(res, err, "GET SUBMISSION EVIDENCE");
+        }
+    }
+);
 // =========================
 // MEMBER MANAGEMENT
 // =========================

@@ -149,27 +149,39 @@ async function heartbeat(scannerId, data = {}) {
 // ========================================
 
 const VALID_FILE_SOURCE_SQL = `
-    EXISTS (
-        SELECT 1
-        FROM marketplace_product_files pf
-        WHERE pf.storage_key = j.storage_key
-          AND pf.storage_provider IN ('local', 'r2')
-          AND (
-              pf.is_active = 1
-              OR EXISTS (
-                  SELECT 1
-                  FROM marketplace_delivery_files df
-                  INNER JOIN marketplace_delivery_versions dv
-                      ON dv.delivery_id = df.delivery_id
-                  INNER JOIN marketplace_delivery_version_files vf
-                      ON vf.version_id = dv.id
-                     AND vf.storage_key = pf.storage_key
-                  WHERE df.product_file_id = pf.id
+    (
+        EXISTS (
+            SELECT 1
+            FROM marketplace_product_files pf
+            WHERE pf.storage_key = j.storage_key
+              AND pf.storage_provider IN ('local', 'r2')
+              AND (
+                  pf.is_active = 1
+                  OR EXISTS (
+                      SELECT 1
+                      FROM marketplace_delivery_files df
+                      INNER JOIN marketplace_delivery_versions dv
+                          ON dv.delivery_id = df.delivery_id
+                      INNER JOIN marketplace_delivery_version_files vf
+                          ON vf.version_id = dv.id
+                         AND vf.storage_key = pf.storage_key
+                      WHERE df.product_file_id = pf.id
+                  )
               )
-          )
+        )
+
+        OR
+
+        EXISTS (
+            SELECT 1
+            FROM contributor_submission_files cf
+            INNER JOIN contributor_submissions cs
+                ON cs.id = cf.submission_id
+            WHERE cf.storage_key = j.storage_key
+              AND cf.storage_provider IN ('local', 'r2')
+        )
     )
 `;
-
 // ========================================
 // RECOVER EXPIRED JOBS
 // ========================================
@@ -411,6 +423,17 @@ async function renewJob(scannerId, jobId) {
 // Provider được lấy từ product file gốc.
 // Không sử dụng provider mặc định của server.
 // ========================================
+// ========================================
+// GET JOB FILE
+//
+// Hỗ trợ:
+// - Marketplace product files
+// - Marketplace delivery files
+// - Contributor submission evidence
+//
+// Provider được lấy từ metadata.
+// Không sử dụng provider mặc định của server.
+// ========================================
 async function getJobFile(scannerId, jobId) {
     const [jobRows] = await db.execute(
         `SELECT storage_key
@@ -430,23 +453,34 @@ async function getJobFile(scannerId, jobId) {
     const storageKey = jobRows[0].storage_key;
 
     const [providerRows] = await db.execute(
-        `SELECT DISTINCT pf.storage_provider
-         FROM marketplace_product_files pf
-         WHERE pf.storage_key = ?
-           AND (
-               pf.is_active = 1
-               OR EXISTS (
-                   SELECT 1
-                   FROM marketplace_delivery_files df
-                   INNER JOIN marketplace_delivery_versions dv
-                       ON dv.delivery_id = df.delivery_id
-                   INNER JOIN marketplace_delivery_version_files vf
-                       ON vf.version_id = dv.id
-                      AND vf.storage_key = pf.storage_key
-                   WHERE df.product_file_id = pf.id
+        `SELECT DISTINCT sources.storage_provider
+         FROM (
+             SELECT pf.storage_provider
+             FROM marketplace_product_files pf
+             WHERE pf.storage_key = ?
+               AND (
+                   pf.is_active = 1
+                   OR EXISTS (
+                       SELECT 1
+                       FROM marketplace_delivery_files df
+                       INNER JOIN marketplace_delivery_versions dv
+                           ON dv.delivery_id = df.delivery_id
+                       INNER JOIN marketplace_delivery_version_files vf
+                           ON vf.version_id = dv.id
+                          AND vf.storage_key = pf.storage_key
+                       WHERE df.product_file_id = pf.id
+                   )
                )
-           )`,
-        [storageKey]
+
+             UNION ALL
+
+             SELECT cf.storage_provider
+             FROM contributor_submission_files cf
+             INNER JOIN contributor_submissions cs
+                 ON cs.id = cf.submission_id
+             WHERE cf.storage_key = ?
+         ) AS sources`,
+        [storageKey, storageKey]
     );
 
     if (!providerRows.length) {
@@ -463,12 +497,19 @@ async function getJobFile(scannerId, jobId) {
         throw new Error("SCAN_STORAGE_PROVIDER_MISSING");
     }
 
-    // storageService cần hỗ trợ tham số providerOverride.
     return storageService.getObjectStream(storageKey, provider);
 }
 
 // ========================================
 // GET EXPECTED SHA-256
+// ========================================
+// ========================================
+// GET EXPECTED SHA-256
+//
+// Hỗ trợ:
+// - Marketplace product files
+// - Marketplace delivery version files
+// - Contributor submission evidence
 // ========================================
 async function getExpectedFileHash(conn, storageKey) {
     const [rows] = await conn.execute(
@@ -484,8 +525,16 @@ async function getExpectedFileHash(conn, storageKey) {
              CAST(file_hash AS CHAR CHARACTER SET ascii)
                  COLLATE ascii_bin AS file_hash
          FROM marketplace_delivery_version_files
+         WHERE storage_key = ?
+
+         UNION ALL
+
+         SELECT
+             CAST(file_hash AS CHAR CHARACTER SET ascii)
+                 COLLATE ascii_bin AS file_hash
+         FROM contributor_submission_files
          WHERE storage_key = ?`,
-        [storageKey, storageKey]
+        [storageKey, storageKey, storageKey]
     );
 
     if (!rows.length) {
