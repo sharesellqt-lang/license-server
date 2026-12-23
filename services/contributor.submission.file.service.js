@@ -11,6 +11,7 @@ const scannerService = require("./marketplace.scanner.service");
 const {
     uploadDir,
     MAX_FILE_SIZE,
+    MAX_FILES,
     ALLOWED_TYPES
 } = require("../middleware/contributor.evidence.upload");
 
@@ -143,7 +144,7 @@ function createStorageKey(mimeType) {
 
 // ========================================
 // UPLOAD EVIDENCE OBJECT
-// Description: Upload ảnh lên local hoặc R2.
+// Description: Upload một ảnh lên local hoặc R2.
 // Returns: Metadata và thông tin cleanup.
 // ========================================
 async function uploadEvidenceObject(file) {
@@ -217,6 +218,45 @@ async function uploadEvidenceObject(file) {
 }
 
 // ========================================
+// UPLOAD MULTIPLE EVIDENCE OBJECTS
+// Description: Upload tối đa 10 ảnh; rollback nếu lỗi.
+// ========================================
+async function uploadEvidenceObjects(files) {
+    if (!Array.isArray(files) || files.length < 1) {
+        throw new Error("EVIDENCE_FILE_REQUIRED");
+    }
+
+    if (files.length > MAX_FILES) {
+        throw new Error("EVIDENCE_FILE_LIMIT");
+    }
+
+    const uploadedItems = [];
+
+    try {
+        for (const file of files) {
+            const item = await uploadEvidenceObject(file);
+            uploadedItems.push(item);
+        }
+
+        return uploadedItems;
+
+    } catch (err) {
+        for (const item of uploadedItems.reverse()) {
+            try {
+                await item.cleanup();
+            } catch (cleanupError) {
+                console.error(
+                    "[CONTRIBUTOR EVIDENCE BATCH CLEANUP]",
+                    cleanupError
+                );
+            }
+        }
+
+        throw err;
+    }
+}
+
+// ========================================
 // INSERT EVIDENCE METADATA
 // Description: Lưu metadata và tạo scan job.
 // Must use the caller's database transaction.
@@ -268,6 +308,45 @@ async function insertEvidenceMetadata(
 }
 
 // ========================================
+// INSERT MULTIPLE EVIDENCE METADATA
+// Description: Lưu metadata và scan job cho từng ảnh.
+// Must use the caller's database transaction.
+// ========================================
+async function insertEvidenceMetadataBatch(
+    conn,
+    submissionId,
+    items
+) {
+    if (
+        !conn ||
+        !submissionId ||
+        !Array.isArray(items) ||
+        items.length < 1 ||
+        items.length > MAX_FILES
+    ) {
+        throw new Error("INVALID_EVIDENCE_CONFIG");
+    }
+
+    const results = [];
+
+    for (const item of items) {
+        if (!item || !item.metadata) {
+            throw new Error("INVALID_EVIDENCE_CONFIG");
+        }
+
+        const result = await insertEvidenceMetadata(
+            conn,
+            submissionId,
+            item.metadata
+        );
+
+        results.push(result);
+    }
+
+    return results;
+}
+
+// ========================================
 // REMOVE TEMP FILE
 // Description: Xóa ảnh tạm sau khi xử lý.
 // ========================================
@@ -293,20 +372,32 @@ async function removeTempFile(file) {
     }
 }
 
-/* =========================================
-   GET CLEAN SUBMISSION EVIDENCE
-   - Chỉ lấy ảnh đã được scanner xác nhận clean.
-   - Đọc file từ Marketplace Storage.
-   - Không trả storage_key ra API.
-========================================= */
-/* =========================================
-   GET CLEAN SUBMISSION EVIDENCE
-   - Chỉ lấy ảnh đã được scanner xác nhận clean.
-   - Kiểm tra MIME, kích thước và storage provider.
-   - Đọc file từ Marketplace Storage.
-   - Không trả storage_key ra API.
-========================================= */
-async function getCleanEvidence(submissionId) {
+// ========================================
+// REMOVE MULTIPLE TEMP FILES
+// Description: Xóa toàn bộ ảnh tạm của request.
+// ========================================
+async function removeTempFiles(files) {
+    if (!Array.isArray(files)) return;
+
+    const results = await Promise.allSettled(
+        files.map(file => removeTempFile(file))
+    );
+
+    for (const result of results) {
+        if (result.status === "rejected") {
+            console.error(
+                "[CONTRIBUTOR EVIDENCE TEMP CLEANUP]",
+                result.reason
+            );
+        }
+    }
+}
+
+// ========================================
+// GET CLEAN EVIDENCE ROWS
+// Description: Lấy metadata ảnh đã scan clean.
+// ========================================
+async function getCleanEvidenceRows(submissionId, single = false) {
     const id = Number(submissionId);
 
     if (!Number.isSafeInteger(id) || id <= 0) {
@@ -314,6 +405,8 @@ async function getCleanEvidence(submissionId) {
     }
 
     const db = require("../db");
+
+    const limit = single ? "LIMIT 1" : "";
 
     const [rows] = await db.execute(
         `SELECT
@@ -332,8 +425,8 @@ async function getCleanEvidence(submissionId) {
 
          WHERE cf.submission_id = ?
 
-         ORDER BY cf.id DESC
-         LIMIT 1`,
+         ORDER BY cf.id ASC
+         ${limit}`,
         [id]
     );
 
@@ -341,8 +434,54 @@ async function getCleanEvidence(submissionId) {
         throw new Error("EVIDENCE_NOT_FOUND");
     }
 
-    const file = rows[0];
+    return rows;
+}
 
+// ========================================
+// GET CLEAN EVIDENCE LIST
+// Description: Lấy danh sách metadata ảnh clean của một bài nộp.
+// Returns: Danh sách ảnh, không trả về storage_key.
+// ========================================
+async function getCleanEvidenceList(submissionId) {
+    const rows = await getCleanEvidenceRows(submissionId);
+
+    return rows
+        .filter(file => file.scan_status === "clean")
+        .map(file => ({
+            id: Number(file.id),
+            originalName: file.original_name,
+            mimeType: file.mime_type,
+            fileSize: Number(file.file_size)
+        }));
+}
+
+// ========================================
+// GET CLEAN EVIDENCE BY ID
+// Description: Mở một ảnh clean thuộc đúng bài nộp.
+// Returns: Stream ảnh và metadata.
+// ========================================
+async function getCleanEvidenceById(submissionId, fileId) {
+    const id = Number(fileId);
+
+    if (!Number.isSafeInteger(id) || id <= 0) {
+        throw new Error("INVALID_EVIDENCE_ID");
+    }
+
+    const rows = await getCleanEvidenceRows(submissionId);
+
+    const file = rows.find(item => Number(item.id) === id);
+
+    if (!file) {
+        throw new Error("EVIDENCE_NOT_FOUND");
+    }
+
+    return openCleanEvidenceObject(file);
+}
+// ========================================
+// OPEN CLEAN EVIDENCE OBJECT
+// Description: Kiểm tra metadata và mở stream ảnh.
+// ========================================
+async function openCleanEvidenceObject(file) {
     if (file.scan_status !== "clean") {
         throw new Error("EVIDENCE_NOT_READY");
     }
@@ -378,7 +517,6 @@ async function getCleanEvidence(submissionId) {
         throw new Error("INVALID_EVIDENCE_FILE");
     }
 
-    // Đối chiếu kích thước object thực tế với metadata trong DB.
     if (object.contentLength != null) {
         const actualSize = Number(object.contentLength);
 
@@ -395,6 +533,7 @@ async function getCleanEvidence(submissionId) {
     }
 
     return {
+        id: Number(file.id),
         stream: object.body,
         mimeType: file.mime_type,
         fileSize,
@@ -402,11 +541,61 @@ async function getCleanEvidence(submissionId) {
     };
 }
 
+// ========================================
+// GET CLEAN SUBMISSION EVIDENCES
+// Description: Lấy tất cả ảnh clean của một bài nộp.
+// ========================================
+async function getCleanEvidences(submissionId) {
+    const rows = await getCleanEvidenceRows(submissionId);
+
+    const evidences = [];
+
+    try {
+        for (const file of rows) {
+            const evidence = await openCleanEvidenceObject(file);
+            evidences.push(evidence);
+        }
+
+        return evidences;
+
+    } catch (err) {
+        for (const evidence of evidences) {
+            if (
+                evidence.stream &&
+                typeof evidence.stream.destroy === "function"
+            ) {
+                evidence.stream.destroy();
+            }
+        }
+
+        throw err;
+    }
+}
+
+// ========================================
+// GET CLEAN SUBMISSION EVIDENCE
+// Description: Tương thích với route cũ chỉ đọc một ảnh.
+// ========================================
+async function getCleanEvidence(submissionId) {
+    const rows = await getCleanEvidenceRows(submissionId, true);
+    return openCleanEvidenceObject(rows[0]);
+}
+
 module.exports = {
     validateFileSignature,
     hashFile,
+
     uploadEvidenceObject,
+    uploadEvidenceObjects,
+
     insertEvidenceMetadata,
+    insertEvidenceMetadataBatch,
+
     removeTempFile,
-    getCleanEvidence
+    removeTempFiles,
+
+    getCleanEvidence,
+    getCleanEvidences,
+    getCleanEvidenceList,
+    getCleanEvidenceById
 };

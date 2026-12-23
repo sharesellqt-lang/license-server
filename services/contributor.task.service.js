@@ -767,12 +767,31 @@ async function cancelAssignment(userId, assignmentId, reason = null, audit = {})
 // Usage:
 // submitWork(userId, assignmentId, data, audit, evidenceFile)
 // ========================================
+
+// ========================================
+// SUBMIT WORK
+//
+// Description:
+// - Nhận nội dung và tối đa 10 ảnh minh chứng.
+// - Upload từng ảnh lên storage local/R2.
+// - Lưu metadata và tạo scan job cho từng ảnh.
+// - Chỉ cho phép nộp lại khi submission trước
+//   bị rejected hoặc revision_requested.
+//
+// Relationships:
+// - contributor_submission_files
+// - marketplace_file_scans
+// - marketplace_file_scan_jobs
+//
+// Usage:
+// submitWork(userId, assignmentId, data, audit, evidenceFiles)
+// ========================================
 async function submitWork(
     userId,
     assignmentId,
     data,
     audit = {},
-    evidenceFile = null
+    evidenceFiles = []
 ) {
     userId = positiveId(userId, "INVALID_USER_ID");
     assignmentId = positiveId(
@@ -788,20 +807,24 @@ async function submitWork(
         throw new Error("SUBMISSION_CONTENT_REQUIRED");
     }
 
-    if (!evidenceFile) {
+    if (!Array.isArray(evidenceFiles) || !evidenceFiles.length) {
         throw new Error("EVIDENCE_FILE_REQUIRED");
     }
 
-    let uploaded = null;
+    if (evidenceFiles.length > 10) {
+        throw new Error("EVIDENCE_FILE_LIMIT");
+    }
+
+    let uploadedItems = [];
     let conn = null;
     let transactionStarted = false;
     let committed = false;
 
     try {
-        // Upload object trước transaction.
-        // Nếu transaction thất bại sẽ xóa object này.
-        uploaded = await evidenceFileService.uploadEvidenceObject(
-            evidenceFile
+        // Upload toàn bộ ảnh trước transaction.
+        // Nếu transaction thất bại sẽ xóa các object đã upload.
+        uploadedItems = await evidenceFileService.uploadEvidenceObjects(
+            evidenceFiles
         );
 
         conn = await db.getConnection();
@@ -872,7 +895,7 @@ async function submitWork(
             attemptNo = Number(previous[0].attempt_no) + 1;
         }
 
-       const [result] = await conn.execute(
+        const [result] = await conn.execute(
             `INSERT INTO contributor_submissions (
                 assignment_id,
                 attempt_no,
@@ -890,12 +913,14 @@ async function submitWork(
 
         const submissionId = Number(result.insertId);
 
-        // Ghi metadata và tạo scan job trong cùng transaction.
-        const evidence = await evidenceFileService.insertEvidenceMetadata(
-            conn,
-            submissionId,
-            uploaded.metadata
-        );
+        // Lưu metadata và tạo scan job cho tất cả ảnh
+        // trong cùng transaction với submission.
+        const evidences =
+            await evidenceFileService.insertEvidenceMetadataBatch(
+                conn,
+                submissionId,
+                uploadedItems
+            );
 
         await conn.execute(
             `UPDATE contributor_task_assignments
@@ -916,7 +941,8 @@ async function submitWork(
                 assignmentId,
                 attemptNo,
                 status: "submitted",
-                evidenceFileId: evidence.id,
+                evidenceCount: evidences.length,
+                evidenceFileIds: evidences.map(item => item.id),
                 evidenceScanStatus: "pending"
             },
             audit
@@ -930,12 +956,13 @@ async function submitWork(
             assignmentId,
             attemptNo,
             status: "submitted",
-            evidence: {
-                id: evidence.id,
-                mimeType: evidence.mimeType,
-                fileSize: evidence.fileSize,
+            evidenceCount: evidences.length,
+            evidences: evidences.map(item => ({
+                id: item.id,
+                mimeType: item.mimeType,
+                fileSize: item.fileSize,
                 scanStatus: "pending"
-            }
+            }))
         };
 
     } catch (err) {
@@ -950,14 +977,16 @@ async function submitWork(
             }
         }
 
-        if (uploaded && !committed) {
-            try {
-                await uploaded.cleanup();
-            } catch (cleanupError) {
-                console.error(
-                    "[CONTRIBUTOR EVIDENCE STORAGE CLEANUP]",
-                    cleanupError
-                );
+        if (!committed && uploadedItems.length) {
+            for (const item of [...uploadedItems].reverse()) {
+                try {
+                    await item.cleanup();
+                } catch (cleanupError) {
+                    console.error(
+                        "[CONTRIBUTOR EVIDENCE STORAGE CLEANUP]",
+                        cleanupError
+                    );
+                }
             }
         }
 
@@ -968,18 +997,7 @@ async function submitWork(
             conn.release();
         }
 
-        if (evidenceFile) {
-            try {
-                await evidenceFileService.removeTempFile(
-                    evidenceFile
-                );
-            } catch (cleanupError) {
-                console.error(
-                    "[CONTRIBUTOR EVIDENCE TEMP CLEANUP]",
-                    cleanupError
-                );
-            }
-        }
+        await evidenceFileService.removeTempFiles(evidenceFiles);
     }
 }
 

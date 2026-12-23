@@ -12,6 +12,7 @@ const uploadDir = path.join(
 );
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
+const MAX_FILES = 10;
 
 const ALLOWED_TYPES = new Set([
     "image/jpeg",
@@ -27,7 +28,7 @@ fs.mkdirSync(uploadDir, { recursive: true });
 
 // ========================================
 // FILE STORAGE
-// Description: Lưu ảnh tạm bằng UUID.
+// Description: Lưu từng ảnh tạm bằng UUID.
 // ========================================
 const storage = multer.diskStorage({
     destination(req, file, callback) {
@@ -70,17 +71,17 @@ function fileFilter(req, file, callback) {
 
 // ========================================
 // UPLOAD CONFIGURATION
-// Description: Mỗi submission chỉ nhận một ảnh.
+// Description: Mỗi submission nhận tối đa 10 ảnh.
 // ========================================
 const uploadEvidence = multer({
     storage,
     fileFilter,
     limits: {
         fileSize: MAX_FILE_SIZE,
-        files: 1,
+        files: MAX_FILES,
         fields: 10
     }
-}).single("evidence");
+}).array("evidence", MAX_FILES);
 
 // ========================================
 // ERROR HANDLER
@@ -95,9 +96,10 @@ function handleEvidenceUpload(req, res, next) {
         if (err instanceof multer.MulterError) {
             if (err.code === "LIMIT_FILE_SIZE") {
                 err.code = "EVIDENCE_FILE_TOO_LARGE";
-            } else if (err.code === "LIMIT_FILE_COUNT") {
-                err.code = "EVIDENCE_FILE_LIMIT";
-            } else if (err.code === "LIMIT_UNEXPECTED_FILE") {
+            } else if (
+                err.code === "LIMIT_FILE_COUNT" ||
+                err.code === "LIMIT_UNEXPECTED_FILE"
+            ) {
                 err.code = "EVIDENCE_FILE_LIMIT";
             }
         }
@@ -110,5 +112,6 @@ module.exports = {
     handleEvidenceUpload,
     uploadDir,
     MAX_FILE_SIZE,
+    MAX_FILES,
     ALLOWED_TYPES
 };

@@ -33,6 +33,7 @@ function handleError(res, err, label) {
         INVALID_CANCEL_REASON: 400,
         INVALID_FEEDBACK: 400,
         SUBMISSION_CONTENT_REQUIRED: 400,
+        INVALID_EVIDENCE_ID: 400,
 
         TASK_NOT_FOUND: 404,
         ASSIGNMENT_NOT_FOUND: 404,
@@ -176,6 +177,9 @@ router.post(
 );
 
 // POST /api/contributor/assignments/:id/submit
+// POST /api/contributor/assignments/:id/submit
+// Description: Tiếp nhận bài nộp kèm tối đa 10 ảnh minh chứng.
+// Relationship: Multer -> submitWork() -> evidence file service.
 router.post(
     "/assignments/:id/submit",
     auth,
@@ -195,7 +199,7 @@ router.post(
                 req.params.id,
                 req.body,
                 getAuditInfo(req),
-                req.file
+                req.files || []
             );
 
             return res.json({
@@ -203,11 +207,10 @@ router.post(
                 data: result
             });
         } catch (err) {
-            return handleError(res, err, "SUBMIT_WORK");
+            return handleError(res, err, "SUBMIT WORK");
         }
     }
 );
-
 // POST /api/contributor/submissions/:id/review
 router.post(
     "/submissions/:id/review",
@@ -276,8 +279,6 @@ router.get(
                         error: "CONTRIBUTOR_OPERATION_FAILED"
                     });
                 }
-
-                res.destroy(err);
 
                 res.destroy(err);
             });

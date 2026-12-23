@@ -53,6 +53,13 @@ function handleError(res, err, label = "ADMIN") {
         INVALID_REVIEWER_ID: 400,
         INVALID_REVIEW_DECISION: 400,
         INVALID_FEEDBACK: 400,
+        INVALID_EVIDENCE_TYPE: 400,
+        INVALID_EVIDENCE_ID: 400,
+        INVALID_EVIDENCE_SIGNATURE: 400,
+        INVALID_EVIDENCE_FILE: 400,
+        EVIDENCE_FILE_REQUIRED: 400,
+        EVIDENCE_FILE_TOO_LARGE: 400,
+        EVIDENCE_FILE_LIMIT: 400,
 
         // 403 – Forbidden
         SELF_REVIEW_NOT_ALLOWED: 403,
@@ -404,14 +411,62 @@ router.get(
 
 // GET /api/contributor/admin/submissions/:id/evidence
 // Chỉ cho phép xem ảnh minh chứng sau khi scanner xác nhận clean.
+
+/* ========================================
+   SUBMISSION EVIDENCE
+
+   Description:
+   - Lấy danh sách ảnh minh chứng đã scan clean.
+   - Lấy nội dung từng ảnh theo evidence file ID.
+
+   Permission:
+   - submission.review
+
+   Relationships:
+   - contributor_submission_files
+   - marketplace_file_scans
+======================================== */
+
+// GET /api/contributor/admin/submissions/:id/evidence
+// Trả về danh sách metadata các ảnh đã clean.
 router.get(
     "/submissions/:id/evidence",
     requireContributorPermission("submission.review"),
     async (req, res) => {
         try {
-            const evidence = await evidenceFileService.getCleanEvidence(
-                req.params.id
+            const evidences =
+                await evidenceFileService.getCleanEvidenceList(
+                    req.params.id
+                );
+
+            return res.json({
+                success: true,
+                evidences
+            });
+        } catch (err) {
+            return handleError(
+                res,
+                err,
+                "GET SUBMISSION EVIDENCES"
             );
+        }
+    }
+);
+
+// GET /api/contributor/admin/submissions/:id/evidence/:fileId
+// Stream một ảnh minh chứng đã scan clean.
+router.get(
+    "/submissions/:id/evidence/:fileId",
+    requireContributorPermission("submission.review"),
+    async (req, res) => {
+        let evidence;
+
+        try {
+            evidence =
+                await evidenceFileService.getCleanEvidenceById(
+                    req.params.id,
+                    req.params.fileId
+                );
 
             const allowedMimeTypes = new Set([
                 "image/jpeg",
@@ -420,6 +475,10 @@ router.get(
             ]);
 
             if (!allowedMimeTypes.has(evidence.mimeType)) {
+                if (evidence.stream?.destroy) {
+                    evidence.stream.destroy();
+                }
+
                 throw new Error("INVALID_EVIDENCE_TYPE");
             }
 
@@ -448,11 +507,17 @@ router.get(
             });
 
             evidence.stream.pipe(res);
+
         } catch (err) {
-            return handleError(res, err, "GET SUBMISSION EVIDENCE");
+            return handleError(
+                res,
+                err,
+                "GET SUBMISSION EVIDENCE"
+            );
         }
     }
 );
+
 // =========================
 // MEMBER MANAGEMENT
 // =========================
