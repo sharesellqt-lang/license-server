@@ -57,6 +57,7 @@ function handleError(res, err, label) {
         SUBMISSION_ALREADY_REVIEWED: 409,
         REWARD_ALREADY_GRANTED: 409,
         ASSIGNMENT_NOT_REVIEWABLE: 409,
+        POLICY_NOT_AVAILABLE: 409,
 
         SELF_REVIEW_NOT_ALLOWED: 403,
                 // Evidence upload
