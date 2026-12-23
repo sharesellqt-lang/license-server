@@ -196,30 +196,32 @@ async function assignRole(actorUserId, targetUserId, roleKey, audit = {}) {
    - Ghi audit trong cùng transaction.
 ===================================================== */
 
+
+/* =====================================================
+   SELF-ACTIVATE BASIC CONTRIBUTOR
+   - Bắt buộc đồng ý chính sách CTV đang có hiệu lực.
+   - Xác minh chính sách trực tiếp từ database.
+   - Lưu lịch sử đồng ý và cấp quyền trong cùng transaction.
+   - Không yêu cầu Admin phê duyệt.
+   - Không tạo bản ghi vai trò trùng.
+   - Khôi phục vai trò nếu bản ghi cũ đã hết hạn.
+   - Ghi audit trong cùng transaction.
+===================================================== */
 async function activateBasicContributor(userId, audit = {}, policy = {}) {
     const id = positiveId(userId);
 
-    // Phiên bản chính sách được backend quản lý.
-    const activePolicyVersion = String(
-        process.env.CONTRIBUTOR_POLICY_VERSION || ""
-    ).trim();
-
-    if (!activePolicyVersion) {
-        throw new Error("POLICY_VERSION_NOT_CONFIGURED");
-    }
-
-    // Kiểm tra xác nhận đồng ý.
     if (policy.accepted !== true) {
         throw new Error("POLICY_ACCEPTANCE_REQUIRED");
     }
 
     if (
         typeof policy.policyVersion !== "string" ||
-        policy.policyVersion !== activePolicyVersion
+        !policy.policyVersion.trim()
     ) {
         throw new Error("INVALID_POLICY_VERSION");
     }
 
+    const requestedPolicyVersion = policy.policyVersion.trim();
     const conn = await db.getConnection();
 
     try {
@@ -239,6 +241,37 @@ async function activateBasicContributor(userId, audit = {}, policy = {}) {
             throw new Error("TARGET_USER_NOT_FOUND");
         }
 
+        // Lấy và khóa chính sách CTV đang có hiệu lực.
+        // Database là nguồn xác định phiên bản chính sách hợp lệ.
+        const [policies] = await conn.execute(
+            `SELECT policy_version, title
+             FROM contributor_policies
+             WHERE status = 'active'
+               AND (
+                    effective_date IS NULL
+                    OR effective_date <= CURRENT_DATE()
+               )
+             ORDER BY
+                effective_date DESC,
+                updated_at DESC,
+                id DESC
+             LIMIT 1
+             FOR UPDATE`,
+            []
+        );
+
+        if (!policies.length) {
+            throw new Error("POLICY_NOT_AVAILABLE");
+        }
+
+        const activePolicy = policies[0];
+        const activePolicyVersion = activePolicy.policy_version;
+
+        // Không chấp nhận phiên bản cũ hoặc phiên bản giả mạo từ client.
+        if (requestedPolicyVersion !== activePolicyVersion) {
+            throw new Error("INVALID_POLICY_VERSION");
+        }
+
         // Chỉ cho phép kích hoạt role Contributor cơ bản.
         const [roles] = await conn.execute(
             `SELECT id, role_key, name
@@ -256,8 +289,7 @@ async function activateBasicContributor(userId, audit = {}, policy = {}) {
         const role = roles[0];
 
         // Lưu bằng chứng đồng ý chính sách.
-        // INSERT IGNORE giữ nguyên lịch sử nếu người dùng đã đồng ý
-        // phiên bản này trước đó.
+        // Không ghi đè lần đồng ý đầu tiên của cùng phiên bản.
         await conn.execute(
             `INSERT IGNORE INTO contributor_policy_acceptances
              (
@@ -371,6 +403,7 @@ async function activateBasicContributor(userId, audit = {}, policy = {}) {
         conn.release();
     }
 }
+
 async function revokeRole(actorUserId, targetUserId, roleKey, audit = {}) {
     const actorId = positiveId(actorUserId);
     const targetId = positiveId(targetUserId);

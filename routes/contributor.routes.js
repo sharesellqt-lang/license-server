@@ -3,6 +3,7 @@
 
 const express = require("express");
 const router = express.Router();
+const db = require("../config/db");
 
 const auth = require("../middleware/auth");
 const requireContributorPermission =
@@ -37,6 +38,7 @@ function handleError(res, err, label) {
         INVALID_ROLE_KEY: 400,
         POLICY_ACCEPTANCE_REQUIRED: 400,
         INVALID_POLICY_VERSION: 400,
+        POLICY_NOT_AVAILABLE: 404,
 
         TASK_NOT_FOUND: 404,
         ASSIGNMENT_NOT_FOUND: 404,
@@ -65,6 +67,7 @@ function handleError(res, err, label) {
         INVALID_EVIDENCE_SIGNATURE: 400,
         INVALID_EVIDENCE_FILE: 400,
         INVALID_STORAGE_PROVIDER: 500,
+        POLICY_VERSION_NOT_CONFIGURED: 500,
         EVIDENCE_NOT_FOUND: 404,
         EVIDENCE_NOT_READY: 409,
     };
@@ -100,7 +103,52 @@ router.get("/me/access", auth, async (req, res) => {
     }
 });
 
+/* =====================================================
+   GET /api/contributor/policy/current
+   Function: Lấy chính sách CTV đang có hiệu lực.
+   Description: Chỉ trả về chính sách đã được công bố.
+   Relationship: contributor_policies, MySQL.
+   Usage: Frontend tải chính sách trước khi kích hoạt CTV.
+===================================================== */
 
+router.get("/policy/current", auth, async (req, res) => {
+    try {
+        const [rows] = await db.execute(
+            `SELECT
+                policy_version AS policyVersion,
+                title,
+                content,
+                issue_date AS issueDate,
+                effective_date AS effectiveDate
+             FROM contributor_policies
+             WHERE status = 'active'
+               AND (
+                    effective_date IS NULL
+                    OR effective_date <= CURRENT_DATE()
+               )
+             ORDER BY
+                effective_date DESC,
+                updated_at DESC,
+                id DESC
+             LIMIT 1`
+        );
+
+        if (!rows.length) {
+            const err = new Error("POLICY_NOT_AVAILABLE");
+            throw err;
+        }
+
+        const policy = rows[0];
+
+        return res.json({
+            success: true,
+            policy
+        });
+
+    } catch (err) {
+        return handleError(res, err, "CURRENT POLICY");
+    }
+});
 /* =====================================================
    POST /api/contributor/me/activate
    Function: Kích hoạt Contributor cơ bản sau khi đồng ý chính sách.
