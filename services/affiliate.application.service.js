@@ -12,16 +12,26 @@ const APPLICATION_STATUSES = [
     "withdrawn"
 ];
 
+/* =====================================================
+   VALIDATION
+===================================================== */
+
+// Validate positive user ID.
 function validateUserId(value) {
     const id = Number(value);
+
     if (!Number.isSafeInteger(id) || id <= 0) {
         throw new Error("INVALID_USER_ID");
     }
+
     return id;
 }
 
+// Validate required text.
 function requiredText(value, maxLength, error) {
-    if (typeof value !== "string") throw new Error(error);
+    if (typeof value !== "string") {
+        throw new Error(error);
+    }
 
     const result = value.trim();
 
@@ -32,12 +42,15 @@ function requiredText(value, maxLength, error) {
     return result;
 }
 
+// Validate optional text.
 function optionalText(value, maxLength, error) {
     if (value === undefined || value === null || value === "") {
         return null;
     }
 
-    if (typeof value !== "string") throw new Error(error);
+    if (typeof value !== "string") {
+        throw new Error(error);
+    }
 
     const result = value.trim();
 
@@ -48,6 +61,7 @@ function optionalText(value, maxLength, error) {
     return result;
 }
 
+// Validate email.
 function validateEmail(value) {
     const email = requiredText(
         value,
@@ -62,6 +76,7 @@ function validateEmail(value) {
     return email;
 }
 
+// Validate phone number.
 function validatePhone(value) {
     const phone = requiredText(
         value,
@@ -76,6 +91,7 @@ function validatePhone(value) {
     return phone;
 }
 
+// Validate channel URL.
 function validateChannelUrl(value) {
     const channelUrl = requiredText(
         value,
@@ -98,6 +114,7 @@ function validateChannelUrl(value) {
     return channelUrl;
 }
 
+// Validate audience size.
 function validateAudienceSize(value) {
     if (value === undefined || value === null || value === "") {
         return null;
@@ -105,16 +122,14 @@ function validateAudienceSize(value) {
 
     const number = Number(value);
 
-    if (
-        !Number.isSafeInteger(number) ||
-        number < 0
-    ) {
+    if (!Number.isSafeInteger(number) || number < 0) {
         throw new Error("INVALID_APPLICATION_AUDIENCE_SIZE");
     }
 
     return number;
 }
 
+// Validate pagination.
 function validatePagination(query = {}) {
     const page = query.page === undefined ? 1 : Number(query.page);
     const limit = query.limit === undefined ? 20 : Number(query.limit);
@@ -142,10 +157,27 @@ function validatePagination(query = {}) {
     };
 }
 
+// Validate application ID.
+function validateApplicationId(value) {
+    const id = Number(value);
+
+    if (!Number.isSafeInteger(id) || id <= 0) {
+        throw new Error("INVALID_APPLICATION_ID");
+    }
+
+    return id;
+}
+
+/* =====================================================
+   AUDIT
+===================================================== */
+
+// Convert audit data to JSON.
 function auditPayload(data) {
     return JSON.stringify(data ?? {});
 }
 
+// Write contributor audit log.
 async function writeAudit(
     conn,
     {
@@ -179,12 +211,17 @@ async function writeAudit(
             newData === null ? null : auditPayload(newData),
             audit.ipAddress || null,
             typeof audit.userAgent === "string"
-    ? audit.userAgent.slice(0, 500)
-    : null
+                ? audit.userAgent.slice(0, 500)
+                : null
         ]
     );
 }
 
+/* =====================================================
+   TRANSACTION
+===================================================== */
+
+// Execute database operations in one transaction.
 async function withTransaction(callback) {
     const conn = await db.getConnection();
 
@@ -212,10 +249,39 @@ async function withTransaction(callback) {
     }
 }
 
-// =====================================================
-// USER: CREATE APPLICATION
-// =====================================================
+/* =====================================================
+   POLICY: GET ACTIVE AFFILIATE POLICY
+   Chỉ chấp nhận đúng một chính sách đang hoạt động.
+===================================================== */
 
+// Get the currently active Affiliate policy.
+async function getActivePolicy() {
+    const [rows] = await db.execute(
+        `SELECT
+            id,
+            policy_version,
+            title,
+            content,
+            issue_date,
+            effective_date
+         FROM affiliate_policies
+         WHERE status = 'active'
+         ORDER BY effective_date DESC, id DESC
+         LIMIT 2`
+    );
+
+    if (rows.length > 1) {
+        throw new Error("AFFILIATE_MULTIPLE_ACTIVE_POLICIES");
+    }
+
+    return rows[0] || null;
+}
+
+/* =====================================================
+   USER: CREATE APPLICATION
+===================================================== */
+
+// Create Affiliate application and save policy acceptance.
 async function createApplication(userId, input, audit = {}) {
     const id = validateUserId(userId);
 
@@ -227,33 +293,54 @@ async function createApplication(userId, input, audit = {}) {
         throw new Error("INVALID_APPLICATION_DATA");
     }
 
+    if (input.accept_policy !== true) {
+        throw new Error("AFFILIATE_POLICY_ACCEPTANCE_REQUIRED");
+    }
+
+    const requestedPolicyVersion = requiredText(
+        input.policy_version,
+        50,
+        "INVALID_AFFILIATE_POLICY_VERSION"
+    );
+
     const data = {
         fullName: requiredText(
             input.full_name,
             150,
             "INVALID_APPLICATION_FULL_NAME"
         ),
+
         phone: validatePhone(input.phone),
-        email: input.email === undefined || input.email === null || input.email === ""
-    ? null
-    : validateEmail(input.email),
+
+        email:
+            input.email === undefined ||
+            input.email === null ||
+            input.email === ""
+                ? null
+                : validateEmail(input.email),
+
         channelType: requiredText(
             input.channel_type,
             100,
             "INVALID_APPLICATION_CHANNEL_TYPE"
         ),
+
         channelUrl: validateChannelUrl(input.channel_url),
+
         audienceSize: validateAudienceSize(input.audience_size),
+
         promotionMethod: requiredText(
             input.promotion_method,
             10000,
             "INVALID_APPLICATION_PROMOTION_METHOD"
         ),
+
         experience: optionalText(
             input.experience,
             10000,
             "INVALID_APPLICATION_EXPERIENCE"
         ),
+
         motivation: requiredText(
             input.motivation,
             10000,
@@ -264,18 +351,53 @@ async function createApplication(userId, input, audit = {}) {
     return withTransaction(async conn => {
         // Serialize application submissions for the same user.
         const [users] = await conn.execute(
-    `SELECT id, email
-     FROM users
-     WHERE id = ?
-     FOR UPDATE`,
-    [id]
-);
+            `SELECT id, email
+             FROM users
+             WHERE id = ?
+             FOR UPDATE`,
+            [id]
+        );
 
-if (!users.length) {
-    throw new Error("USER_NOT_FOUND");
-}
+        if (!users.length) {
+            throw new Error("USER_NOT_FOUND");
+        }
 
-data.email = data.email || validateEmail(users[0].email);
+        /* =============================================
+           POLICY ACCEPTANCE
+        ============================================= */
+
+        const [policyRows] = await conn.execute(
+            `SELECT
+                id,
+                policy_version
+             FROM affiliate_policies
+             WHERE status = 'active'
+             ORDER BY effective_date DESC, id DESC
+             LIMIT 2
+             FOR UPDATE`
+        );
+
+        if (!policyRows.length) {
+            throw new Error("AFFILIATE_POLICY_NOT_ACTIVE");
+        }
+
+        if (policyRows.length > 1) {
+            throw new Error("AFFILIATE_MULTIPLE_ACTIVE_POLICIES");
+        }
+
+        const activePolicy = policyRows[0];
+
+        if (
+            requestedPolicyVersion !== activePolicy.policy_version
+        ) {
+            throw new Error("AFFILIATE_POLICY_VERSION_MISMATCH");
+        }
+
+        data.email = data.email || validateEmail(users[0].email);
+
+        /* =============================================
+           CHECK EXISTING APPLICATION
+        ============================================= */
 
         const [pendingRows] = await conn.execute(
             `SELECT id
@@ -293,16 +415,21 @@ data.email = data.email || validateEmail(users[0].email);
 
         const [approvedRows] = await conn.execute(
             `SELECT id
-            FROM affiliate_applications
-            WHERE user_id = ?
-            AND status = 'approved'
-            LIMIT 1`,
+             FROM affiliate_applications
+             WHERE user_id = ?
+               AND status = 'approved'
+             LIMIT 1`,
             [id]
         );
 
         if (approvedRows.length) {
             throw new Error("AFFILIATE_APPLICATION_ALREADY_APPROVED");
         }
+
+        /* =============================================
+           CREATE APPLICATION
+        ============================================= */
+
         const [result] = await conn.execute(
             `INSERT INTO affiliate_applications (
                 user_id,
@@ -333,29 +460,68 @@ data.email = data.email || validateEmail(users[0].email);
 
         const applicationId = result.insertId;
 
+        /* =============================================
+           SAVE POLICY ACCEPTANCE
+           Cùng transaction với hồ sơ Affiliate.
+        ============================================= */
+
+        await conn.execute(
+            `INSERT INTO affiliate_policy_acceptances (
+                policy_id,
+                policy_version,
+                user_id,
+                application_id,
+                accepted_at,
+                ip_address,
+                user_agent
+            ) VALUES (?, ?, ?, ?, NOW(), ?, ?)`,
+            [
+                activePolicy.id,
+                activePolicy.policy_version,
+                id,
+                applicationId,
+                typeof audit.ipAddress === "string"
+                    ? audit.ipAddress.slice(0, 45)
+                    : null,
+                typeof audit.userAgent === "string"
+                    ? audit.userAgent.slice(0, 1000)
+                    : null
+            ]
+        );
+
+        /* =============================================
+           AUDIT APPLICATION SUBMISSION
+        ============================================= */
+
         await writeAudit(conn, {
             actorUserId: id,
             targetUserId: id,
             action: "affiliate_application_submitted",
             applicationId,
+
             newData: {
                 ...data,
-                status: "pending"
+                status: "pending",
+                acceptedPolicyId: activePolicy.id,
+                acceptedPolicyVersion: activePolicy.policy_version
             },
+
             audit
         });
 
         return {
             applicationId,
-            status: "pending"
+            status: "pending",
+            acceptedPolicyVersion: activePolicy.policy_version
         };
     });
 }
 
-// =====================================================
-// USER: GET MY APPLICATIONS
-// =====================================================
+/* =====================================================
+   USER: GET MY APPLICATIONS
+===================================================== */
 
+// Get applications belonging to the current user.
 async function getMyApplications(userId) {
     const id = validateUserId(userId);
 
@@ -385,10 +551,11 @@ async function getMyApplications(userId) {
     return rows;
 }
 
-// =====================================================
-// ADMIN: LIST APPLICATIONS
-// =====================================================
+/* =====================================================
+   ADMIN: LIST APPLICATIONS
+===================================================== */
 
+// Get paginated Affiliate applications.
 async function getApplications(query = {}) {
     const { page, limit, offset } = validatePagination(query);
 
@@ -421,7 +588,13 @@ async function getApplications(query = {}) {
         )`);
 
         const keyword = `%${search}%`;
-        params.push(keyword, keyword, keyword, keyword);
+
+        params.push(
+            keyword,
+            keyword,
+            keyword,
+            keyword
+        );
     }
 
     const where = conditions.length
@@ -476,20 +649,35 @@ async function getApplications(query = {}) {
     };
 }
 
-// =====================================================
-// ADMIN: GET APPLICATION DETAIL
-// =====================================================
+/* =====================================================
+   ADMIN: GET APPLICATION DETAIL
+   Bao gồm thông tin chấp thuận chính sách.
+===================================================== */
 
+// Get application detail with accepted policy information.
 async function getApplicationDetail(applicationId) {
     const id = validateApplicationId(applicationId);
 
     const [rows] = await db.execute(
         `SELECT
             a.*,
-            u.email AS account_email
+            u.email AS account_email,
+
+            pa.id AS policy_acceptance_id,
+            pa.policy_id AS accepted_policy_id,
+            pa.policy_version AS accepted_policy_version,
+            pa.accepted_at AS policy_accepted_at,
+            pa.ip_address AS policy_acceptance_ip,
+            pa.user_agent AS policy_acceptance_user_agent
+
          FROM affiliate_applications a
+
          LEFT JOIN users u
             ON u.id = a.user_id
+
+         LEFT JOIN affiliate_policy_acceptances pa
+            ON pa.application_id = a.id
+
          WHERE a.id = ?
          LIMIT 1`,
         [id]
@@ -502,20 +690,11 @@ async function getApplicationDetail(applicationId) {
     return rows[0];
 }
 
-function validateApplicationId(value) {
-    const id = Number(value);
+/* =====================================================
+   ADMIN: APPROVE APPLICATION
+===================================================== */
 
-    if (!Number.isSafeInteger(id) || id <= 0) {
-        throw new Error("INVALID_APPLICATION_ID");
-    }
-
-    return id;
-}
-
-// =====================================================
-// ADMIN: APPROVE APPLICATION
-// =====================================================
-
+// Approve application and grant Affiliate link permission.
 async function approveApplication(
     applicationId,
     reviewerUserId,
@@ -622,7 +801,6 @@ async function approveApplication(
         }
 
         // Create or update the grant record.
-        // This also allows retrying a previous manual_conflict.
         await conn.execute(
             `INSERT INTO affiliate_permission_grants (
                 application_id,
@@ -658,15 +836,18 @@ async function approveApplication(
                 targetUserId: application.user_id,
                 action: "affiliate_application_permission_conflict",
                 applicationId: id,
+
                 oldData: {
                     status: "pending"
                 },
+
                 newData: {
                     status: "pending",
                     permissionKey: PERMISSION_KEY,
                     permissionGrantStatus: "manual_conflict",
                     permissionReason
                 },
+
                 audit
             });
 
@@ -696,9 +877,11 @@ async function approveApplication(
             targetUserId: application.user_id,
             action: "affiliate_application_approved",
             applicationId: id,
+
             oldData: {
                 status: "pending"
             },
+
             newData: {
                 status: "approved",
                 permissionKey: PERMISSION_KEY,
@@ -708,6 +891,7 @@ async function approveApplication(
                 permissionReason,
                 adminNote: note
             },
+
             audit
         });
 
@@ -721,11 +905,11 @@ async function approveApplication(
     });
 }
 
+/* =====================================================
+   ADMIN: REJECT APPLICATION
+===================================================== */
 
-// =====================================================
-// ADMIN: REJECT APPLICATION
-// =====================================================
-
+// Reject an Affiliate application.
 async function rejectApplication(
     applicationId,
     reviewerUserId,
@@ -783,14 +967,17 @@ async function rejectApplication(
             targetUserId: application.user_id,
             action: "affiliate_application_rejected",
             applicationId: id,
+
             oldData: {
                 status: application.status
             },
+
             newData: {
                 status: "rejected",
                 rejectionReason: reason,
                 adminNote: note
             },
+
             audit
         });
 
@@ -801,7 +988,12 @@ async function rejectApplication(
     });
 }
 
+/* =====================================================
+   EXPORT
+===================================================== */
+
 module.exports = {
+    getActivePolicy,
     createApplication,
     getMyApplications,
     getApplications,

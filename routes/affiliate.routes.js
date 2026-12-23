@@ -33,6 +33,11 @@ const ERROR_STATUS = {
     INVALID_AFFILIATE_ORDER_STATUS: 400,
     INVALID_AFFILIATE_PAYMENT_STATUS: 400,
     INVALID_AFFILIATE_ATTRIBUTION_STATUS: 400,
+    AFFILIATE_POLICY_NOT_FOUND: 404,
+    AFFILIATE_POLICY_NOT_ACTIVE: 409,
+    AFFILIATE_POLICY_ACCEPTANCE_REQUIRED: 400,
+    AFFILIATE_POLICY_VERSION_MISMATCH: 409,
+    INVALID_AFFILIATE_POLICY_VERSION: 400,
 
     AFFILIATE_PRODUCT_NOT_FOUND: 404,
     AFFILIATE_CLICK_NOT_FOUND: 404,
@@ -44,6 +49,7 @@ const ERROR_STATUS = {
     UNSUPPORTED_AFFILIATE_NETWORK: 409,
     AFFILIATE_CLICK_DESTINATION_MISMATCH: 409,
     AFFILIATE_APPLICATION_ALREADY_APPROVED: 409,
+    AFFILIATE_MULTIPLE_ACTIVE_POLICIES: 409,
     // AFFILIATE APPLICATION
     INVALID_APPLICATION_DATA: 400,
     INVALID_APPLICATION_FULL_NAME: 400,
@@ -333,6 +339,27 @@ router.get("/products/:id", async (req, res) => {
     }
 });
 
+/* =====================================================
+   PUBLIC: GET ACTIVE AFFILIATE POLICY
+   Cho phép frontend đọc chính sách trước khi đăng ký.
+===================================================== */
+
+router.get("/policies/active", async (req, res) => {
+    try {
+        const policy = await applicationService.getActivePolicy();
+
+        if (!policy) {
+            throw new Error("AFFILIATE_POLICY_NOT_FOUND");
+        }
+
+        return res.json({
+            success: true,
+            policy
+        });
+    } catch (error) {
+        return handleError(res, error);
+    }
+});
 /* =====================================================
    AUTHENTICATED ROUTES
 ===================================================== */
