@@ -34,10 +34,13 @@ function handleError(res, err, label) {
         INVALID_FEEDBACK: 400,
         SUBMISSION_CONTENT_REQUIRED: 400,
         INVALID_EVIDENCE_ID: 400,
+        INVALID_ROLE_KEY: 400,
 
         TASK_NOT_FOUND: 404,
         ASSIGNMENT_NOT_FOUND: 404,
         SUBMISSION_NOT_FOUND: 404,
+        CONTRIBUTOR_ROLE_NOT_FOUND: 404,
+        TARGET_USER_NOT_FOUND: 404,
 
         TASK_NOT_AVAILABLE: 409,
         TASK_DEADLINE_PASSED: 409,
@@ -92,6 +95,39 @@ router.get("/me/access", auth, async (req, res) => {
         });
     } catch (err) {
         return handleError(res, err, "MY ACCESS");
+    }
+});
+
+
+/* =====================================================
+   POST /api/contributor/me/activate
+   Function: Kích hoạt Contributor cơ bản cho tài khoản.
+   Description: Người dùng tự đăng ký quyền Contributor.
+   Relationship: auth -> RBAC service -> getUserAccess().
+   Usage: Gọi sau khi người dùng đăng nhập và chọn tham gia.
+===================================================== */
+
+router.post("/me/activate", auth, async (req, res) => {
+    try {
+        const result = await rbacService.activateBasicContributor(
+            req.user.id,
+            getAuditInfo(req)
+        );
+
+        // Đọc lại quyền thực tế sau khi kích hoạt.
+        const access = await rbacService.getUserAccess(req.user.id);
+
+        return res.status(result.activated ? 201 : 200).json({
+            success: true,
+            message: result.activated
+                ? "Contributor activated successfully"
+                : "Contributor is already active",
+            activation: result,
+            access
+        });
+
+    } catch (err) {
+        return handleError(res, err, "ACTIVATE CONTRIBUTOR");
     }
 });
 

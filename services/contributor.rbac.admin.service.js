@@ -177,6 +177,141 @@ async function assignRole(actorUserId, targetUserId, roleKey, audit = {}) {
     }
 }
 
+
+/* =====================================================
+   SELF-ACTIVATE BASIC CONTRIBUTOR
+   - Người dùng tự kích hoạt Contributor cơ bản.
+   - Không yêu cầu Admin phê duyệt.
+   - Không tạo bản ghi vai trò trùng.
+   - Khôi phục vai trò nếu bản ghi cũ đã hết hạn.
+   - Ghi audit trong cùng transaction.
+===================================================== */
+
+async function activateBasicContributor(userId, audit = {}) {
+    const id = positiveId(userId);
+
+    const conn = await db.getConnection();
+
+    try {
+        await conn.beginTransaction();
+
+        // Khóa tài khoản để tránh hai request kích hoạt đồng thời.
+        const [users] = await conn.execute(
+            `SELECT id
+             FROM users
+             WHERE id = ?
+             LIMIT 1
+             FOR UPDATE`,
+            [id]
+        );
+
+        if (!users.length) {
+            throw new Error("TARGET_USER_NOT_FOUND");
+        }
+
+        // Chỉ cho phép kích hoạt role Contributor cơ bản.
+        const [roles] = await conn.execute(
+            `SELECT id, role_key, name
+             FROM contributor_roles
+             WHERE role_key = 'contributor'
+               AND enabled = 1
+             LIMIT 1`,
+            []
+        );
+
+        if (!roles.length) {
+            throw new Error("CONTRIBUTOR_ROLE_NOT_FOUND");
+        }
+
+        const role = roles[0];
+
+
+        // Kiểm tra vai trò hiện tại và trạng thái hết hạn theo MySQL.
+        const [existing] = await conn.execute(
+            `SELECT
+                id,
+                expires_at,
+                (expires_at IS NOT NULL AND expires_at <= NOW()) AS is_expired
+             FROM contributor_user_roles
+             WHERE user_id = ?
+               AND role_id = ?
+             LIMIT 1
+             FOR UPDATE`,
+            [id, role.id]
+        );
+
+        let activated = false;
+        let reactivated = false;
+
+        if (existing.length) {
+            const current = existing[0];
+
+            if (Number(current.is_expired) === 1) {
+                await conn.execute(
+                    `UPDATE contributor_user_roles
+                     SET expires_at = NULL,
+                         assigned_by_user_id = ?,
+                         assigned_at = CURRENT_TIMESTAMP
+                     WHERE id = ?`,
+                    [id, current.id]
+                );
+
+                activated = true;
+                reactivated = true;
+            }
+        } else {
+            await conn.execute(
+                `INSERT INTO contributor_user_roles
+                 (user_id, role_id, assigned_by_user_id, expires_at)
+                 VALUES (?, ?, ?, NULL)`,
+                [id, role.id, id]
+            );
+
+            activated = true;
+        }
+
+        // Chỉ ghi audit khi có thay đổi quyền.
+        if (activated) {
+            await writeAudit(conn, {
+                actorUserId: id,
+                targetUserId: id,
+                action: "contributor.self_activated",
+                entityType: "contributor_role",
+                entityId: role.role_key,
+                oldData: reactivated
+                    ? { expiresAt: existing[0].expires_at }
+                    : null,
+                newData: {
+                    roleKey: role.role_key,
+                    roleName: role.name,
+                    source: "self_activation",
+                    reactivated
+                },
+                ipAddress: audit.ipAddress,
+                userAgent: audit.userAgent
+            });
+        }
+
+        await conn.commit();
+
+        return {
+            activated,
+            alreadyActive: !activated,
+            reactivated,
+            role: {
+                roleKey: role.role_key,
+                name: role.name
+            }
+        };
+
+    } catch (error) {
+        await conn.rollback();
+        throw error;
+    } finally {
+        conn.release();
+    }
+}
+
 async function revokeRole(actorUserId, targetUserId, roleKey, audit = {}) {
     const actorId = positiveId(actorUserId);
     const targetId = positiveId(targetUserId);
@@ -623,10 +758,12 @@ module.exports = {
     getPermissions,
     assignRole,
     assignRoleWithConnection,
+    activateBasicContributor,
     revokeRole,
     setUserPermission,
     removeUserPermission,
     getUserAccess,
     getMembers,
     getMemberDetail,
+    
 };
