@@ -1375,10 +1375,11 @@ async function reviewSubmission(reviewerId, submissionId, data = {}, audit = {})
         if (submission.reward_transaction_id != null) {
             throw new Error("REWARD_ALREADY_GRANTED");
         }
-
         // Kiểm tra ảnh minh chứng.
+        // Submission mới: bắt buộc có từ 1 đến 10 ảnh.
+        // Tất cả ảnh phải được scanner xác nhận clean.
         // Submission lịch sử có evidence_required = 0 vẫn tương thích.
-        // Submission mới bắt buộc có đúng một ảnh đã được scanner xác nhận clean.
+
         const [evidenceFiles] = await conn.execute(
             `SELECT
                 cf.id,
@@ -1393,27 +1394,23 @@ async function reviewSubmission(reviewerId, submissionId, data = {}, audit = {})
             [submissionId]
         );
 
-        if (Number(submission.evidence_required) === 1) {
-            if (evidenceFiles.length !== 1) {
-                throw new Error("EVIDENCE_REQUIRED");
-            }
+        const evidenceRequired =
+            Number(submission.evidence_required) === 1;
 
-            const evidence = evidenceFiles[0];
+        if (evidenceRequired && evidenceFiles.length === 0) {
+            throw new Error("EVIDENCE_REQUIRED");
+        }
 
+        if (evidenceFiles.length > 10) {
+            throw new Error("INVALID_EVIDENCE_COUNT");
+        }
+
+        for (const evidence of evidenceFiles) {
             if (!["local", "r2"].includes(evidence.storage_provider)) {
                 throw new Error("INVALID_STORAGE_PROVIDER");
             }
 
             if (evidence.scan_status !== "clean") {
-                throw new Error("EVIDENCE_NOT_READY");
-            }
-        } else if (evidenceFiles.length > 0) {
-            // Nếu submission lịch sử có ảnh thì ảnh đó vẫn phải sạch.
-            if (
-                evidenceFiles.length !== 1 ||
-                !["local", "r2"].includes(evidenceFiles[0].storage_provider) ||
-                evidenceFiles[0].scan_status !== "clean"
-            ) {
                 throw new Error("EVIDENCE_NOT_READY");
             }
         }
