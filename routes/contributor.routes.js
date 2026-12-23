@@ -131,39 +131,40 @@ router.post("/me/activate", auth, async (req, res) => {
     }
 });
 
-// GET /api/contributor/tasks
-router.get(
-    "/tasks",
-    auth,
-    requireContributorPermission("task.view"),
-    async (req, res) => {
-        try {
-            const result = await taskService.getTasks(
-                req.query.page,
-                req.query.limit
-            );
 
-            return res.json({ success: true, ...result });
-        } catch (err) {
-            return handleError(res, err, "TASK LIST");
-        }
+// GET /api/contributor/tasks
+// Người dùng đã đăng nhập được xem danh sách nhiệm vụ,
+// không yêu cầu phải kích hoạt Contributor.
+router.get("/tasks", auth, async (req, res) => {
+    try {
+        const result = await taskService.getTasks(
+            req.query.page,
+            req.query.limit
+        );
+
+        return res.json({
+            success: true,
+            ...result
+        });
+    } catch (err) {
+        return handleError(res, err, "TASK LIST");
     }
-);
+});
 
 // GET /api/contributor/tasks/:id
-router.get(
-    "/tasks/:id",
-    auth,
-    requireContributorPermission("task.view"),
-    async (req, res) => {
-        try {
-            const task = await taskService.getTaskById(req.params.id);
-            return res.json({ success: true, task });
-        } catch (err) {
-            return handleError(res, err, "TASK DETAIL");
-        }
+// Người dùng đã đăng nhập được xem chi tiết nhiệm vụ.
+router.get("/tasks/:id", auth, async (req, res) => {
+    try {
+        const task = await taskService.getTaskById(req.params.id);
+
+        return res.json({
+            success: true,
+            task
+        });
+    } catch (err) {
+        return handleError(res, err, "TASK DETAIL");
     }
-);
+});
 
 // POST /api/contributor/tasks/:id/accept
 router.post(
