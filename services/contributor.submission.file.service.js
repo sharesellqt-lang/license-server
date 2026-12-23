@@ -397,6 +397,11 @@ async function removeTempFiles(files) {
 // GET CLEAN EVIDENCE ROWS
 // Description: Lấy metadata ảnh đã scan clean.
 // ========================================
+// ========================================
+// GET EVIDENCE ROWS
+// Description: Lấy metadata tất cả ảnh của một bài nộp.
+// Includes pending, clean and rejected scan states.
+// ========================================
 async function getCleanEvidenceRows(submissionId, single = false) {
     const id = Number(submissionId);
 
@@ -430,10 +435,7 @@ async function getCleanEvidenceRows(submissionId, single = false) {
         [id]
     );
 
-    if (!rows.length) {
-        throw new Error("EVIDENCE_NOT_FOUND");
-    }
-
+    // Không có ảnh là danh sách rỗng, không phải lỗi 404.
     return rows;
 }
 
@@ -442,19 +444,21 @@ async function getCleanEvidenceRows(submissionId, single = false) {
 // Description: Lấy danh sách metadata ảnh clean của một bài nộp.
 // Returns: Danh sách ảnh, không trả về storage_key.
 // ========================================
+// ========================================
+// GET CLEAN EVIDENCE LIST
+// Description: Trả danh sách ảnh và trạng thái quét.
+// ========================================
 async function getCleanEvidenceList(submissionId) {
     const rows = await getCleanEvidenceRows(submissionId);
 
-    return rows
-        .filter(file => file.scan_status === "clean")
-        .map(file => ({
-            id: Number(file.id),
-            originalName: file.original_name,
-            mimeType: file.mime_type,
-            fileSize: Number(file.file_size)
-        }));
+    return rows.map(file => ({
+        id: Number(file.id),
+        originalName: file.original_name,
+        mimeType: file.mime_type,
+        fileSize: Number(file.file_size),
+        scanStatus: file.scan_status || "pending"
+    }));
 }
-
 // ========================================
 // GET CLEAN EVIDENCE BY ID
 // Description: Mở một ảnh clean thuộc đúng bài nộp.

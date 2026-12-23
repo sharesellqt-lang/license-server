@@ -922,6 +922,14 @@ async function submitWork(
                 uploadedItems
             );
 
+console.log("[SUBMISSION EVIDENCE DEBUG]", {
+    assignmentId,
+    submissionId,
+    receivedFiles: evidenceFiles.length,
+    uploadedItems: uploadedItems.length,
+    insertedEvidenceCount: evidences?.length,
+    evidenceIds: evidences?.map(item => item.id)
+});
         await conn.execute(
             `UPDATE contributor_task_assignments
              SET status = 'submitted'
@@ -949,6 +957,10 @@ async function submitWork(
         ));
 
         await conn.commit();
+        console.log("[SUBMISSION COMMITTED]", {
+    submissionId,
+    evidenceCount: uploadedItems.length
+});
         committed = true;
 
         return {
