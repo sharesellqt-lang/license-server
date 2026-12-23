@@ -35,6 +35,8 @@ function handleError(res, err, label) {
         SUBMISSION_CONTENT_REQUIRED: 400,
         INVALID_EVIDENCE_ID: 400,
         INVALID_ROLE_KEY: 400,
+        POLICY_ACCEPTANCE_REQUIRED: 400,
+        INVALID_POLICY_VERSION: 400,
 
         TASK_NOT_FOUND: 404,
         ASSIGNMENT_NOT_FOUND: 404,
@@ -101,20 +103,23 @@ router.get("/me/access", auth, async (req, res) => {
 
 /* =====================================================
    POST /api/contributor/me/activate
-   Function: Kích hoạt Contributor cơ bản cho tài khoản.
-   Description: Người dùng tự đăng ký quyền Contributor.
-   Relationship: auth -> RBAC service -> getUserAccess().
-   Usage: Gọi sau khi người dùng đăng nhập và chọn tham gia.
+   Function: Kích hoạt Contributor cơ bản sau khi đồng ý chính sách.
+   Description: Xác minh sự đồng ý và kích hoạt Contributor.
+   Relationship: auth -> policy validation -> RBAC service.
+   Usage: Gọi sau khi người dùng xác nhận Chính sách CTV.
 ===================================================== */
 
 router.post("/me/activate", auth, async (req, res) => {
     try {
         const result = await rbacService.activateBasicContributor(
             req.user.id,
-            getAuditInfo(req)
+            getAuditInfo(req),
+            {
+                accepted: req.body?.accepted,
+                policyVersion: req.body?.policyVersion
+            }
         );
 
-        // Đọc lại quyền thực tế sau khi kích hoạt.
         const access = await rbacService.getUserAccess(req.user.id);
 
         return res.status(result.activated ? 201 : 200).json({
@@ -130,8 +135,6 @@ router.post("/me/activate", auth, async (req, res) => {
         return handleError(res, err, "ACTIVATE CONTRIBUTOR");
     }
 });
-
-
 // GET /api/contributor/tasks
 // Người dùng đã đăng nhập được xem danh sách nhiệm vụ,
 // không yêu cầu phải kích hoạt Contributor.

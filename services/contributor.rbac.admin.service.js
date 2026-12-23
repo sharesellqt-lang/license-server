@@ -186,9 +186,39 @@ async function assignRole(actorUserId, targetUserId, roleKey, audit = {}) {
    - Khôi phục vai trò nếu bản ghi cũ đã hết hạn.
    - Ghi audit trong cùng transaction.
 ===================================================== */
+/* =====================================================
+   SELF-ACTIVATE BASIC CONTRIBUTOR
+   - Bắt buộc đồng ý chính sách CTV đang có hiệu lực.
+   - Lưu lịch sử đồng ý trong cùng transaction cấp quyền.
+   - Không yêu cầu Admin phê duyệt.
+   - Không tạo bản ghi vai trò trùng.
+   - Khôi phục vai trò nếu bản ghi cũ đã hết hạn.
+   - Ghi audit trong cùng transaction.
+===================================================== */
 
-async function activateBasicContributor(userId, audit = {}) {
+async function activateBasicContributor(userId, audit = {}, policy = {}) {
     const id = positiveId(userId);
+
+    // Phiên bản chính sách được backend quản lý.
+    const activePolicyVersion = String(
+        process.env.CONTRIBUTOR_POLICY_VERSION || ""
+    ).trim();
+
+    if (!activePolicyVersion) {
+        throw new Error("POLICY_VERSION_NOT_CONFIGURED");
+    }
+
+    // Kiểm tra xác nhận đồng ý.
+    if (policy.accepted !== true) {
+        throw new Error("POLICY_ACCEPTANCE_REQUIRED");
+    }
+
+    if (
+        typeof policy.policyVersion !== "string" ||
+        policy.policyVersion !== activePolicyVersion
+    ) {
+        throw new Error("INVALID_POLICY_VERSION");
+    }
 
     const conn = await db.getConnection();
 
@@ -225,13 +255,36 @@ async function activateBasicContributor(userId, audit = {}) {
 
         const role = roles[0];
 
+        // Lưu bằng chứng đồng ý chính sách.
+        // INSERT IGNORE giữ nguyên lịch sử nếu người dùng đã đồng ý
+        // phiên bản này trước đó.
+        await conn.execute(
+            `INSERT IGNORE INTO contributor_policy_acceptances
+             (
+                 user_id,
+                 policy_version,
+                 accepted_at,
+                 ip_address,
+                 user_agent
+             )
+             VALUES (?, ?, CURRENT_TIMESTAMP, ?, ?)`,
+            [
+                id,
+                activePolicyVersion,
+                audit.ipAddress || null,
+                audit.userAgent || null
+            ]
+        );
 
-        // Kiểm tra vai trò hiện tại và trạng thái hết hạn theo MySQL.
+        // Kiểm tra vai trò hiện tại và trạng thái hết hạn.
         const [existing] = await conn.execute(
             `SELECT
                 id,
                 expires_at,
-                (expires_at IS NOT NULL AND expires_at <= NOW()) AS is_expired
+                (
+                    expires_at IS NOT NULL
+                    AND expires_at <= NOW()
+                ) AS is_expired
              FROM contributor_user_roles
              WHERE user_id = ?
                AND role_id = ?
@@ -262,7 +315,12 @@ async function activateBasicContributor(userId, audit = {}) {
         } else {
             await conn.execute(
                 `INSERT INTO contributor_user_roles
-                 (user_id, role_id, assigned_by_user_id, expires_at)
+                 (
+                     user_id,
+                     role_id,
+                     assigned_by_user_id,
+                     expires_at
+                 )
                  VALUES (?, ?, ?, NULL)`,
                 [id, role.id, id]
             );
@@ -270,7 +328,7 @@ async function activateBasicContributor(userId, audit = {}) {
             activated = true;
         }
 
-        // Chỉ ghi audit khi có thay đổi quyền.
+        // Chỉ ghi audit khi quyền được thay đổi.
         if (activated) {
             await writeAudit(conn, {
                 actorUserId: id,
@@ -285,6 +343,7 @@ async function activateBasicContributor(userId, audit = {}) {
                     roleKey: role.role_key,
                     roleName: role.name,
                     source: "self_activation",
+                    policyVersion: activePolicyVersion,
                     reactivated
                 },
                 ipAddress: audit.ipAddress,
@@ -298,6 +357,7 @@ async function activateBasicContributor(userId, audit = {}) {
             activated,
             alreadyActive: !activated,
             reactivated,
+            policyVersion: activePolicyVersion,
             role: {
                 roleKey: role.role_key,
                 name: role.name
@@ -311,7 +371,6 @@ async function activateBasicContributor(userId, audit = {}) {
         conn.release();
     }
 }
-
 async function revokeRole(actorUserId, targetUserId, roleKey, audit = {}) {
     const actorId = positiveId(actorUserId);
     const targetId = positiveId(targetUserId);
