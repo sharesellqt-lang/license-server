@@ -542,6 +542,72 @@ async function activateVerifiedPayment(
     };
 }
 
+/*
+ * Chức năng: Quy đổi VND sang USD để hiển thị giá dự kiến trên Checkout.
+ * Quan hệ: Sử dụng paymentExchangeRate.service.js.
+ * Sử dụng: POST /paypal/preview-amount.
+ * Lưu ý: Không tạo payment và không sử dụng số tiền này để Capture.
+ */
+router.post("/paypal/preview-amount", auth, async (req, res) => {
+    try {
+        const amountVnd = Number(req.body?.amountVnd);
+
+        if (
+            !Number.isSafeInteger(amountVnd) ||
+            amountVnd <= 0
+        ) {
+            return res.status(400).json({
+                success: false,
+                error: "Invalid VND amount",
+                code: "INVALID_VND_AMOUNT"
+            });
+        }
+
+        const conversion = await convertVndToUsd(amountVnd);
+
+        if (
+            !conversion ||
+            conversion.currency !== "USD" ||
+            !/^\d+\.\d{2}$/.test(String(conversion.amountUsd)) ||
+            Number(conversion.amountUsd) <= 0
+        ) {
+            throw new Error("INVALID_EXCHANGE_RATE");
+        }
+
+        return res.json({
+            success: true,
+            amountVnd: conversion.amountVnd,
+            amountUsd: conversion.amountUsd,
+            currency: "USD",
+            exchangeRate: conversion.exchangeRate,
+            exchangeRateDate: conversion.exchangeRateDate
+        });
+
+    } catch (err) {
+        const messages = {
+            INVALID_VND_AMOUNT: [400, "Invalid VND amount"],
+            INVALID_EXCHANGE_RATE: [503, "Exchange rate unavailable or invalid"],
+            EXCHANGE_RATE_UNAVAILABLE: [503, "Exchange rate service unavailable"],
+            EXCHANGE_RATE_TIMEOUT: [503, "Exchange rate request timed out"],
+            EXCHANGE_RATE_PROVIDER_ERROR: [503, "Exchange rate provider error"],
+            INVALID_EXCHANGE_RATE_RESPONSE: [503, "Invalid exchange rate response"]
+        };
+
+        const [status, message] = messages[err.message] || [
+            500,
+            "Unable to calculate PayPal preview amount"
+        ];
+
+        console.error("PAYPAL PREVIEW AMOUNT ERROR:", err);
+
+        return res.status(status).json({
+            success: false,
+            error: message,
+            code: err.message || "PAYPAL_PREVIEW_FAILED"
+        });
+    }
+});
+
 // =====================================================
 // CREATE PAYPAL ORDER
 // =====================================================
