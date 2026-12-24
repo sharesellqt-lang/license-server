@@ -7,12 +7,12 @@
  * Chức năng:
  * - Tính giá trị PRO còn lại khi nâng cấp PRO lên VIP.
  * - Dùng chung cho Bank, Credits và PayPal.
- * - Kết hợp lịch sử PRO thanh toán bằng Bank và Credits.
+ * - Kết hợp lịch sử PRO thanh toán bằng Bank, Credits và PayPal.
  * - Tính theo số tiền thực trả và thời gian còn lại.
  * - Phát hiện lịch sử giao dịch bị thiếu hoặc trùng lặp.
  *
  * Quan hệ:
- * - payments: lịch sử PRO thanh toán bằng Bank.
+ * - payments: lịch sử PRO thanh toán bằng Bank và PayPal.
  * - user_plan_exchanges: lịch sử PRO thanh toán bằng Credits.
  * - users: trạng thái và thời hạn PRO hiện tại.
  *
@@ -244,6 +244,84 @@ async function getBankProTransactions(
     ));
 }
 
+/* Lấy lịch sử PRO thanh toán bằng PayPal đã xác minh. */
+async function getPayPalProTransactions(
+    connection,
+    userId,
+    cycle
+) {
+    const [rows] = await connection.query(
+        `
+        SELECT
+            id,
+            amount,
+            DATE_FORMAT(plan_start_date, ?) AS start_at,
+            DATE_FORMAT(expire_at, ?) AS expire_at,
+            DATE_FORMAT(created_at, ?) AS created_at,
+            JSON_UNQUOTE(
+                JSON_EXTRACT(
+                    CASE
+                        WHEN JSON_VALID(plan_snapshot)
+                        THEN plan_snapshot
+                        ELSE NULL
+                    END,
+                    '$.type'
+                )
+            ) AS payment_type
+        FROM payments
+        WHERE user_id = ?
+          AND plan = 'pro'
+          AND method = 'paypal'
+          AND status = 'paid'
+          AND currency = 'USD'
+          AND amount_usd IS NOT NULL
+          AND amount_usd > 0
+          AND exchange_rate IS NOT NULL
+          AND exchange_rate > 0
+          AND paypal_order_id IS NOT NULL
+          AND paypal_capture_id IS NOT NULL
+          AND verified_at IS NOT NULL
+          AND cycle = ?
+        ORDER BY plan_start_date ASC, id ASC
+        `,
+        [
+            DATE_FORMAT,
+            DATE_FORMAT,
+            DATE_FORMAT,
+            userId,
+            cycle
+        ]
+    );
+
+    return rows.map((row) => {
+        const startMs = parseDatabaseDate(row.start_at);
+        const expireMs = parseDatabaseDate(row.expire_at);
+        const createdMs = parseDatabaseDate(row.created_at);
+        const amount = parseVnd(row.amount, "paypal_amount");
+
+        const paymentType = String(
+            row.payment_type || ""
+        ).toLowerCase();
+
+        return {
+            source: "paypal",
+            id: row.id,
+            amount,
+            startMs,
+            expireMs,
+            createdMs,
+            paymentType,
+
+            // Purchase là điểm bắt đầu chuỗi PRO.
+            isChainStart: paymentType === "purchase"
+        };
+    }).filter((item) => (
+        Number.isFinite(item.startMs) &&
+        Number.isFinite(item.expireMs) &&
+        item.expireMs > item.startMs
+    ));
+}
+
 /* Lấy lịch sử PRO thanh toán bằng Credits. */
 async function getCreditsProTransactions(
     connection,
@@ -440,9 +518,16 @@ async function getPlanUpgradeQuote(
         cycle
     );
 
+    const paypalTransactions = await getPayPalProTransactions(
+        connection,
+        userId,
+        cycle
+    );
+
     const allTransactions = [
         ...bankTransactions,
-        ...creditsTransactions
+        ...creditsTransactions,
+        ...paypalTransactions
     ];
 
     const currentChain = buildCurrentProChain(

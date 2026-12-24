@@ -168,6 +168,7 @@ app.use("/assets", express.static("assets"));
 // =========================
 app.use("/api", require("./routes/paymentHistory"));
 app.use("/api", require("./routes/payment"));
+app.use("/api", require("./routes/paypal"));
 app.use("/api", require("./routes/paymentStatus"));
 app.use("/api", require("./routes/uploadBill"));
 app.use("/api", require("./routes/user"));
