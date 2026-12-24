@@ -620,7 +620,12 @@ router.get("/payment-status/:paymentId", auth, async (req, res) => {
           status,
           approved_by_admin,
           paid_at,
-          created_at
+          created_at,
+          method,
+          currency,
+          amount_usd,
+          paypal_capture_id,
+          verified_at
        FROM payments
        WHERE id = ?
          AND user_id = ?
@@ -648,7 +653,14 @@ router.get("/payment-status/:paymentId", auth, async (req, res) => {
       status: payment.status,
       approvedByAdmin: Number(payment.approved_by_admin),
       paidAt: payment.paid_at,
-      createdAt: payment.created_at
+      createdAt: payment.created_at,
+
+      // Payment verification
+      method: payment.method,
+      currency: payment.currency,
+      amountUsd: payment.amount_usd,
+      paypalCaptureId: payment.paypal_capture_id,
+      verifiedAt: payment.verified_at
     });
 
   } catch (err) {

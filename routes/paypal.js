@@ -372,10 +372,13 @@ function validatePayment(payment) {
 }
 
 /* Xác minh giá và loại giao dịch trước khi kích hoạt. */
+
+/* Xác minh giá và loại giao dịch trước khi kích hoạt gói. */
 async function activateVerifiedPayment(
     connection,
     payment,
-    validated
+    validated,
+    captureId
 ) {
     const {
         plan,
@@ -392,6 +395,13 @@ async function activateVerifiedPayment(
         throw new Error("INVALID_PAYMENT_TYPE");
     }
 
+    if (
+        !captureId ||
+        typeof captureId !== "string"
+    ) {
+        throw new Error("PAYPAL_CAPTURE_INVALID");
+    }
+
     let planResult;
 
     if (paymentType === "upgrade") {
@@ -400,7 +410,6 @@ async function activateVerifiedPayment(
         const appliedProCredit = Number(snapshot.appliedProCredit);
 
         const expectedVipPrice = getPlanPrice("vip", cycle);
-
         const expectedExpireMs = Number(snapshot.originalExpireMs);
 
         if (
@@ -468,6 +477,7 @@ async function activateVerifiedPayment(
         amount,
 
         source: "paypal_capture",
+        paypalCaptureId: captureId,
 
         planBefore: planResult.planBefore,
         planAfter: planResult.planAfter,
@@ -481,9 +491,14 @@ async function activateVerifiedPayment(
         expireAt: planResult.expireAt
     });
 
+    /*
+     * Lưu Capture ID và kích hoạt payment trong cùng một UPDATE.
+     * Không cập nhật Capture ID riêng trước hàm này.
+     */
     const [updateResult] = await connection.execute(
         `UPDATE payments
          SET status = 'paid',
+             paypal_capture_id = ?,
              paid_at = NOW(),
              verified_at = NOW(),
              plan_start_date = ?,
@@ -495,6 +510,7 @@ async function activateVerifiedPayment(
            AND paypal_order_id = ?
            AND paypal_capture_id IS NULL`,
         [
+            captureId,
             planResult.planStartDate || null,
             planResult.expireAt,
             updatedSnapshot,
@@ -751,15 +767,30 @@ router.post("/paypal/create-order", auth, async (req, res) => {
 
         connection.release();
         connection = null;
-
         /*
          * Gọi PayPal sau khi đã commit payment.
          * Không giữ Database lock trong lúc gọi mạng.
+         * Tạo URL quay về Checkout sau khi thanh toán hoặc hủy.
          */
+        const checkoutUrl = new URL(
+            process.env.PAYPAL_CHECKOUT_URL ||
+            "https://sharesell.net/billing/checkout.html"
+        );
+
+        checkoutUrl.searchParams.set("plan", planKey);
+
+        const returnUrl = new URL(checkoutUrl.toString());
+        returnUrl.searchParams.set("paypal", "return");
+
+        const cancelUrl = new URL(checkoutUrl.toString());
+        cancelUrl.searchParams.set("paypal", "cancel");
+
         const order = await paypalService.createOrder({
             paymentId,
             amountUsd: conversion.amountUsd,
-            description: `Tools Hub ${planKey.toUpperCase()} ${cycle}`
+            description: `Tools Hub ${planKey.toUpperCase()} ${cycle}`,
+            returnUrl: returnUrl.toString(),
+            cancelUrl: cancelUrl.toString()
         });
 
         const [updateResult] = await db.execute(
@@ -1060,29 +1091,13 @@ router.post("/paypal/capture-order", auth, async (req, res) => {
         }
 
         /*
-         * Lưu Capture ID trước khi kích hoạt trong cùng transaction.
-         * Nếu có lỗi bất kỳ, toàn bộ transaction sẽ rollback.
-         */
-        const [captureUpdate] = await connection.execute(
-            `UPDATE payments
-             SET paypal_capture_id = ?
-             WHERE id = ?
-               AND status IN ('pending', 'pending_review')
-               AND paypal_capture_id IS NULL`,
-            [
-                verified.captureId,
-                paymentId
-            ]
-        );
-
-        if (!captureUpdate.affectedRows) {
-            throw new Error("PAYPAL_CAPTURE_CONFLICT");
-        }
-
+        * Kích hoạt payment và lưu Capture ID trong cùng UPDATE.
+        */
         const activation = await activateVerifiedPayment(
             connection,
             payment,
-            validated
+            validated,
+            verified.captureId
         );
 
         await connection.commit();
