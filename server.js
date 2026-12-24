@@ -162,7 +162,6 @@ app.use(
 // STATIC FILES
 // =========================
 app.use("/assets", express.static("assets"));
-app.use("/api/avatar", require("./routes/avatar.routes"));
 
 // =========================
 // ROUTES (CORE DATING)
