@@ -164,17 +164,6 @@ app.use(
 app.use("/assets", express.static("assets"));
 
 // =========================
-// ROUTES (CORE DATING)
-// =========================
-app.use("/api/profile", require("./routes/profile.routes"));
-app.use("/api/swipe", require("./routes/swipe.routes"));
-app.use("/api/match", require("./routes/match.routes"));
-app.use("/api/message", require("./routes/message.routes"));
-app.use("/api/follow", require("./routes/follow.routes"));
-app.use("/api/comment", require("./routes/comment.routes"));
-
-
-// =========================
 // PAYMENT / USER SYSTEM
 // =========================
 app.use("/api", require("./routes/paymentHistory"));
