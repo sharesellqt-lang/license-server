@@ -133,6 +133,24 @@ async function paypalRequest(url, options = {}) {
             data.name || data.error || ""
         ).slice(0, 100);
 
+        error.paypalMessage = String(
+            data.message || ""
+        ).slice(0, 500);
+
+        error.paypalDetails = Array.isArray(data.details)
+            ? data.details.map(item => ({
+                issue: item.issue,
+                description: item.description
+            }))
+            : [];
+
+        console.error("PAYPAL HTTP API ERROR:", {
+            status: error.status,
+            name: error.paypalError,
+            message: error.paypalMessage,
+            details: error.paypalDetails
+        });
+
         throw error;
     }
 
@@ -326,13 +344,36 @@ async function createOrder({
         }
     );
 
-    if (
-        !data.id ||
-        data.status !== "CREATED"
-    ) {
-        throw new Error("PAYPAL_ORDER_CREATE_FAILED");
-    }
+    // Ghi nhận cấu trúc response cần thiết để chẩn đoán.
+    console.log("PAYPAL CREATE ORDER RESPONSE:", {
+        id: data.id || null,
+        status: data.status || null,
+        intent: data.intent || null,
+        links: Array.isArray(data.links)
+            ? data.links.map(item => ({
+                rel: item.rel,
+                method: item.method
+            }))
+            : [],
+        hasPurchaseUnits: Array.isArray(data.purchase_units),
+        error: data.name || data.error || null,
+        message: data.message || null,
+        details: Array.isArray(data.details)
+            ? data.details.map(item => ({
+                issue: item.issue,
+                description: item.description
+            }))
+            : []
+    });
 
+    if (!data.id || data.status !== "CREATED") {
+        const error = new Error("PAYPAL_ORDER_CREATE_FAILED");
+
+        error.paypalStatus = data.status || null;
+        error.paypalOrderId = data.id || null;
+
+        throw error;
+    }
     return {
         orderId: validateOrderId(data.id),
         status: data.status,
