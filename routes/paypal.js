@@ -879,7 +879,9 @@ router.post("/paypal/create-order", auth, async (req, res) => {
         }
 
         const approvalLink = order.links.find(
-            item => item.rel === "approve"
+            item =>
+                item.rel === "approve" ||
+                item.rel === "payer-action"
         );
 
         if (!approvalLink?.href) {

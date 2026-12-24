@@ -366,14 +366,17 @@ async function createOrder({
             : []
     });
 
-    if (!data.id || data.status !== "CREATED") {
-        const error = new Error("PAYPAL_ORDER_CREATE_FAILED");
+        if (
+            !data.id ||
+            !["CREATED", "PAYER_ACTION_REQUIRED"].includes(data.status)
+        ) {
+            const error = new Error("PAYPAL_ORDER_CREATE_FAILED");
 
-        error.paypalStatus = data.status || null;
-        error.paypalOrderId = data.id || null;
+            error.paypalStatus = data.status || null;
+            error.paypalOrderId = data.id || null;
 
-        throw error;
-    }
+            throw error;
+        }
     return {
         orderId: validateOrderId(data.id),
         status: data.status,
