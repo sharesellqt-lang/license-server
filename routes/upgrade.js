@@ -56,6 +56,9 @@ const {
 } = require("./plans");
 
 const planService = require("../services/planService");
+const {
+    getPlanUpgradeQuote
+} = require("../services/planUpgradeQuote.service");
 
 const {
     debitWalletWithConnection
@@ -95,7 +98,12 @@ function getHttpStatus(code) {
         "UPGRADE_REQUIRES_PRORATED_PAYMENT",
         "UPGRADE_CYCLE_MISMATCH",
         "PLAN_EXCHANGE_IDEMPOTENCY_CONFLICT",
-        "PLAN_EXCHANGE_STALE"
+        "PLAN_EXCHANGE_STALE",
+        "PRO_SUBSCRIPTION_EXPIRED",
+        "PLAN_CYCLE_MISMATCH",
+        "PRO_HISTORY_NOT_FOUND",
+        "PRO_HISTORY_CHAIN_AMBIGUOUS",
+        "PRO_HISTORY_CHAIN_INCOMPLETE",
     ];
 
     if (conflictErrors.includes(code)) {
@@ -108,7 +116,12 @@ function getHttpStatus(code) {
         "INVALID_AMOUNT",
         "INVALID_USER_ID",
         "INVALID_PLAN",
-        "INVALID_CYCLE"
+        "INVALID_CYCLE",
+        "INVALID_PLAN_CYCLE",
+        "INVALID_VIP_PRICE",
+        "INVALID_UPGRADE_QUOTE",
+        "INVALID_BANK_AMOUNT",
+        "INVALID_CREDITS_AMOUNT",
     ];
 
     if (badRequestErrors.includes(code)) {
@@ -283,10 +296,9 @@ router.post(
                 const existing = existingRows[0];
 
                 const sameRequest =
-                    Number(existing.user_id) === Number(userId) &&
-                    existing.new_plan === plan &&
-                    existing.new_cycle === cycle &&
-                    Number(existing.credits_amount) === price;
+                Number(existing.user_id) === Number(userId) &&
+                existing.new_plan === plan &&
+                existing.new_cycle === cycle;
 
                 if (!sameRequest) {
                     const err = new Error(
@@ -351,6 +363,41 @@ router.post(
             const previousCycle = user.cycle || "month";
             const previousExpireAt = user.expire_at || null;
 
+
+            // =================================================
+            // DETERMINE PRO → VIP UPGRADE AND CALCULATE CREDIT
+            // =================================================
+
+            const isActive = Number(user.is_active) === 1;
+
+            const isProToVipUpgrade =
+                isActive &&
+                previousPlan === "pro" &&
+                plan === "vip";
+
+            let upgradeQuote = null;
+            let amountToDebit = price;
+
+            if (isProToVipUpgrade) {
+                upgradeQuote = await getPlanUpgradeQuote(conn, {
+                    userId,
+                    cycle,
+                    vipPrice: price
+                });
+
+                // Service trả amountDue dưới dạng chuỗi VND.
+                amountToDebit = Number(upgradeQuote.amountDue);
+            }
+
+            if (
+                !Number.isSafeInteger(amountToDebit) ||
+                amountToDebit < 0 ||
+                amountToDebit > price
+            ) {
+                throw new Error("INVALID_UPGRADE_QUOTE");
+            }
+
+
             // =================================================
             // 3. CREATE EXCHANGE REFERENCE
             // =================================================
@@ -361,29 +408,46 @@ router.post(
             // 4. DEDUCT CREDITS
             // =================================================
 
-            const debitResult = await debitWalletWithConnection(
-                conn,
-                {
-                    userId,
-                    amount: String(price),
 
-                    source: "plan_exchange",
+            let debitResult = null;
 
-                    referenceType: "plan_exchange",
-                    referenceId: exchangeReference,
+            if (amountToDebit > 0) {
+                debitResult = await debitWalletWithConnection(
+                    conn,
+                    {
+                        userId,
+                        amount: String(amountToDebit),
 
-                    idempotencyKey,
+                        source: "plan_exchange",
 
-                    description: `Exchange Credits for ${plan.toUpperCase()} (${cycle})`,
+                        referenceType: "plan_exchange",
+                        referenceId: exchangeReference,
 
-                    metadata: {
-                        plan,
-                        cycle,
-                        previousPlan,
-                        previousCycle
+                        idempotencyKey,
+
+                        description: `Exchange Credits for ${plan.toUpperCase()} (${cycle})`,
+
+                        metadata: {
+                            plan,
+                            cycle,
+                            previousPlan,
+                            previousCycle,
+
+                            vipPrice: isProToVipUpgrade ? price : null,
+
+                            totalProCredit: upgradeQuote
+                                ? upgradeQuote.totalProCredit
+                                : 0,
+
+                            appliedProCredit: upgradeQuote
+                                ? upgradeQuote.appliedProCredit
+                                : 0,
+
+                            amountDue: amountToDebit
+                        }
                     }
-                }
-            );
+                );
+            }
 
             // =================================================
             // 5. APPLY PLAN
@@ -391,42 +455,18 @@ router.post(
 
             let planResult;
 
-            const isActive = Number(user.is_active) === 1;
-
-            const isProToVipUpgrade =
-                isActive &&
-                previousPlan === "pro" &&
-                plan === "vip";
-
             if (isProToVipUpgrade) {
-                // Nâng PRO -> VIP sử dụng logic riêng
-                // trong planService.upgradePlan().
-                const expectedExpireMs = getDateMs(
-                    previousExpireAt
-                );
-
-                if (!expectedExpireMs) {
-                    const err = new Error(
-                        "PLAN_EXCHANGE_STALE"
-                    );
-
-                    err.code = "PLAN_EXCHANGE_STALE";
-
-                    throw err;
-                }
-
                 planResult = await planService.upgradePlan(
                     conn,
                     {
                         userId,
                         cycle,
-                        expectedExpireMs
+                        expectedExpireMs: upgradeQuote.currentExpireMs
                     }
                 );
+
             } else {
-                // FREE -> PRO/VIP hoặc gia hạn cùng gói.
-                // Tháng: 30 ngày.
-                // Năm: 12 tháng lịch.
+                // FREE → PRO/VIP hoặc gia hạn cùng gói.
                 planResult = await planService.applyPlan(
                     conn,
                     {
@@ -448,44 +488,60 @@ router.post(
                     }
                 );
             }
-
             // =================================================
             // 6. GET LEDGER TRANSACTION ID
             // =================================================
+            let walletTransactionId = null;
 
-            const [transactionRows] = await conn.query(
-                `SELECT id
-                 FROM reward_transactions
-                 WHERE idempotency_key = ?
-                 LIMIT 1`,
-                [idempotencyKey]
-            );
-
-            if (!transactionRows.length) {
-                throw new Error(
-                    "PLAN_EXCHANGE_LEDGER_TRANSACTION_NOT_FOUND"
+            if (amountToDebit > 0) {
+                const [transactionRows] = await conn.query(
+                    `SELECT id
+                    FROM reward_transactions
+                    WHERE idempotency_key = ?
+                    LIMIT 1`,
+                    [idempotencyKey]
                 );
-            }
 
-            const walletTransactionId =
-                transactionRows[0].id;
+                if (!transactionRows.length) {
+                    throw new Error(
+                        "PLAN_EXCHANGE_LEDGER_TRANSACTION_NOT_FOUND"
+                    );
+                }
+
+                walletTransactionId = transactionRows[0].id;
+            }
 
             // =================================================
             // 7. SAVE EXCHANGE HISTORY
             // =================================================
-
             const metadata = JSON.stringify({
                 exchangeReference,
                 plan,
                 cycle,
+
                 price,
+
                 previousPlan,
                 previousCycle,
+
                 walletTransactionId,
+
                 debitTransactionId:
                     debitResult?.transactionId ||
                     debitResult?.id ||
-                    null
+                    null,
+
+                upgradeQuote: upgradeQuote
+                    ? {
+                        vipPrice: upgradeQuote.vipPrice,
+                        totalProCredit: upgradeQuote.totalProCredit,
+                        appliedProCredit: upgradeQuote.appliedProCredit,
+                        amountDue: upgradeQuote.amountDue,
+                        currentExpireMs: upgradeQuote.currentExpireMs,
+                        calculatedAt: upgradeQuote.calculatedAt,
+                        transactions: upgradeQuote.transactions
+                    }
+                    : null
             });
 
             const [historyResult] = await conn.query(
@@ -512,7 +568,7 @@ router.post(
                     cycle,
                     previousExpireAt,
                     planResult.expireAt,
-                    String(price),
+                    String(amountToDebit),
                     walletTransactionId,
                     idempotencyKey,
                     metadata
@@ -547,7 +603,17 @@ router.post(
                 previousPlan,
                 previousCycle,
 
-                creditsAmount: String(price),
+                creditsAmount: String(amountToDebit),
+
+                vipPrice: isProToVipUpgrade ? price : null,
+
+                proCredit: upgradeQuote
+                    ? upgradeQuote.appliedProCredit
+                    : 0,
+
+                totalProCredit: upgradeQuote
+                    ? upgradeQuote.totalProCredit
+                    : 0,
                 balance,
 
                 walletTransactionId,
