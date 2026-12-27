@@ -339,6 +339,136 @@ router.get("/products/:id", async (req, res) => {
     }
 });
 
+
+/* =====================================================
+   PUBLIC: PRODUCT SOCIAL SHARE PREVIEW
+   Cung cấp Open Graph và Twitter Card cho crawler.
+   Trình duyệt thông thường chuyển đến trang chi tiết.
+===================================================== */
+
+router.get("/share/:productId", async (req, res) => {
+    try {
+        const productId = String(req.params.productId || "");
+
+        if (!/^[1-9]\d*$/.test(productId)) {
+            return res.status(400).send("Mã sản phẩm không hợp lệ.");
+        }
+
+        const product = await productService.getProductDetail(productId);
+
+        const frontendUrl = "https://sharesell.net";
+        const detailUrl = `${frontendUrl}/affiliate/product-detail.html?id=${encodeURIComponent(product.id)}`;
+
+        const title = String(
+            product.title || "Sản phẩm Affiliate"
+        ).trim();
+
+        const description = String(
+            product.short_description || "Xem chi tiết sản phẩm tại ShareSell."
+        ).trim();
+
+        const imageUrl = String(product.image_url || "").trim();
+
+        const escapeHTML = value => String(value ?? "").replace(
+            /[&<>"']/g,
+            char => ({
+                "&": "&amp;",
+                "<": "&lt;",
+                ">": "&gt;",
+                '"': "&quot;",
+                "'": "&#39;"
+            })[char]
+        );
+
+        function absoluteHttpUrl(value) {
+            try {
+                const parsed = new URL(value);
+
+                if (!["http:", "https:"].includes(parsed.protocol)) {
+                    return "";
+                }
+
+                return parsed.href;
+            } catch {
+                return "";
+            }
+        }
+
+        const safeImageUrl = absoluteHttpUrl(imageUrl);
+
+        if (!safeImageUrl) {
+            return res.status(404).send("Sản phẩm chưa có ảnh hợp lệ.");
+        }
+
+        const userAgent = String(req.get("user-agent") || "");
+
+        const isCrawler =
+            /facebookexternalhit|Facebot|Twitterbot|Xbot|LinkedInBot|TelegramBot|WhatsApp/i
+                .test(userAgent);
+
+        res.set({
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "public, max-age=300",
+            "X-Content-Type-Options": "nosniff"
+        });
+
+        if (!isCrawler) {
+            return res.redirect(302, detailUrl);
+        }
+
+        const html = `<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<title>${escapeHTML(title)} - ShareSell</title>
+
+<meta name="description" content="${escapeHTML(description)}">
+
+<link rel="canonical" href="${escapeHTML(detailUrl)}">
+
+<meta property="og:type" content="product">
+<meta property="og:site_name" content="ShareSell">
+<meta property="og:title" content="${escapeHTML(title)}">
+<meta property="og:description" content="${escapeHTML(description)}">
+<meta property="og:image" content="${escapeHTML(safeImageUrl)}">
+<meta property="og:image:alt" content="${escapeHTML(title)}">
+<meta property="og:url" content="${escapeHTML(detailUrl)}">
+
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${escapeHTML(title)}">
+<meta name="twitter:description" content="${escapeHTML(description)}">
+<meta name="twitter:image" content="${escapeHTML(safeImageUrl)}">
+<meta name="twitter:image:alt" content="${escapeHTML(title)}">
+
+</head>
+<body>
+<p>
+    <a href="${escapeHTML(detailUrl)}">
+        Xem sản phẩm tại ShareSell
+    </a>
+</p>
+</body>
+</html>`;
+
+        return res.status(200).send(html);
+
+    } catch (error) {
+        const status = getErrorStatus(error);
+
+        if (status === 500) {
+            console.error("[AFFILIATE SHARE PREVIEW]", error);
+        }
+
+        return res.status(status).send(
+            status === 404
+                ? "Sản phẩm không tồn tại hoặc không khả dụng."
+                : "Không thể tạo trang xem trước sản phẩm."
+        );
+    }
+});
+
 /* =====================================================
    PUBLIC: GET ACTIVE AFFILIATE POLICY
    Cho phép frontend đọc chính sách trước khi đăng ký.
