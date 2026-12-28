@@ -434,7 +434,7 @@ router.get("/share/:productId", async (req, res) => {
 <meta property="og:description" content="${escapeHTML(description)}">
 <meta property="og:image" content="${escapeHTML(safeImageUrl)}">
 <meta property="og:image:alt" content="${escapeHTML(title)}">
-<meta property="og:url" content="${escapeHTML(detailUrl)}">
+<meta property="og:url" content="${escapeHTML(`${frontendUrl}/affiliate/share/${encodeURIComponent(product.id)}`)}">
 
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${escapeHTML(title)}">
