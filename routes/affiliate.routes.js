@@ -6,6 +6,7 @@ const router = express.Router();
 
 const auth = require("../middleware/auth");
 const db = require("../db");
+const cloudinary = require("../config/cloudinary");
 
 const productService = require("../services/affiliate.product.service");
 const trackingService = require("../services/affiliate.tracking.service");
@@ -346,6 +347,13 @@ router.get("/products/:id", async (req, res) => {
    Trình duyệt thông thường chuyển đến trang chi tiết.
 ===================================================== */
 
+
+/* =====================================================
+   PUBLIC: PRODUCT SOCIAL SHARE PREVIEW
+   Open Graph dùng ảnh gốc.
+   Twitter Card dùng ảnh JPEG tối ưu qua Cloudinary.
+===================================================== */
+
 router.get("/share/:productId", async (req, res) => {
     try {
         const productId = String(req.params.productId || "");
@@ -357,14 +365,20 @@ router.get("/share/:productId", async (req, res) => {
         const product = await productService.getProductDetail(productId);
 
         const frontendUrl = "https://sharesell.net";
-        const detailUrl = `${frontendUrl}/affiliate/product-detail.html?id=${encodeURIComponent(product.id)}`;
+
+        const detailUrl =
+            `${frontendUrl}/affiliate/product-detail.html?id=${encodeURIComponent(product.id)}`;
+
+        const shareUrl =
+            `${frontendUrl}/affiliate/share/${encodeURIComponent(product.id)}`;
 
         const title = String(
             product.title || "Sản phẩm Affiliate"
         ).trim();
 
         const description = String(
-            product.short_description || "Xem chi tiết sản phẩm tại ShareSell."
+            product.short_description ||
+            "Xem chi tiết sản phẩm tại ShareSell."
         ).trim();
 
         const imageUrl = String(product.image_url || "").trim();
@@ -397,7 +411,9 @@ router.get("/share/:productId", async (req, res) => {
         const safeImageUrl = absoluteHttpUrl(imageUrl);
 
         if (!safeImageUrl) {
-            return res.status(404).send("Sản phẩm chưa có ảnh hợp lệ.");
+            return res.status(404).send(
+                "Sản phẩm chưa có ảnh hợp lệ."
+            );
         }
 
         const userAgent = String(req.get("user-agent") || "");
@@ -415,6 +431,25 @@ router.get("/share/:productId", async (req, res) => {
         if (!isCrawler) {
             return res.redirect(302, detailUrl);
         }
+
+        // Tạo URL JPEG 1200x630 qua Cloudinary Fetch.
+        // c_pad giữ nguyên toàn bộ ảnh, không crop sản phẩm.
+        const twitterImageUrl = cloudinary.url(
+            safeImageUrl,
+            {
+                type: "fetch",
+                secure: true,
+                format: "jpg",
+                transformation: [
+                    {
+                        width: 1200,
+                        height: 630,
+                        crop: "pad",
+                        background: "white"
+                    }
+                ]
+            }
+        );
 
         const html = `<!DOCTYPE html>
 <html lang="vi">
@@ -434,12 +469,12 @@ router.get("/share/:productId", async (req, res) => {
 <meta property="og:description" content="${escapeHTML(description)}">
 <meta property="og:image" content="${escapeHTML(safeImageUrl)}">
 <meta property="og:image:alt" content="${escapeHTML(title)}">
-<meta property="og:url" content="${escapeHTML(`${frontendUrl}/affiliate/share/${encodeURIComponent(product.id)}`)}">
+<meta property="og:url" content="${escapeHTML(shareUrl)}">
 
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${escapeHTML(title)}">
 <meta name="twitter:description" content="${escapeHTML(description)}">
-<meta name="twitter:image" content="${escapeHTML(safeImageUrl)}">
+<meta name="twitter:image" content="${escapeHTML(twitterImageUrl)}">
 <meta name="twitter:image:alt" content="${escapeHTML(title)}">
 
 </head>
@@ -468,6 +503,7 @@ router.get("/share/:productId", async (req, res) => {
         );
     }
 });
+
 
 /* =====================================================
    PUBLIC: GET ACTIVE AFFILIATE POLICY
