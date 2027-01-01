@@ -72,6 +72,34 @@ function validateConfig(config) {
         );
     }
 
+    if (config.sharedCampaigns === undefined) config.sharedCampaigns = {};
+    if (config.sharedAssignments === undefined) config.sharedAssignments = {};
+
+    if (!config.sharedCampaigns || typeof config.sharedCampaigns !== "object" || Array.isArray(config.sharedCampaigns) ||
+        !config.sharedAssignments || typeof config.sharedAssignments !== "object" || Array.isArray(config.sharedAssignments)) {
+        throw Object.assign(new Error("INVALID_SHARED_LIBRARY"), { code: "INVALID_SHARED_LIBRARY" });
+    }
+
+    for (const [sharedId, block] of Object.entries(config.sharedCampaigns)) {
+        if (!/^[a-zA-Z0-9_-]{1,160}$/.test(sharedId) || !block || typeof block !== "object" || Array.isArray(block)) {
+            throw Object.assign(new Error("INVALID_SHARED_BLOCK"), { code: "INVALID_SHARED_BLOCK" });
+        }
+        if (block.type !== "banner") {
+            throw Object.assign(new Error("INVALID_SHARED_BLOCK"), { code: "INVALID_SHARED_BLOCK" });
+        }
+    }
+
+    for (const [sharedId, targets] of Object.entries(config.sharedAssignments)) {
+        if (!config.sharedCampaigns[sharedId] || !targets || typeof targets !== "object" || Array.isArray(targets)) {
+            throw Object.assign(new Error("INVALID_SHARED_ASSIGNMENT"), { code: "INVALID_SHARED_ASSIGNMENT" });
+        }
+        for (const [targetId, assignment] of Object.entries(targets)) {
+            if (!/^[a-zA-Z0-9 _.-]{1,120}$/.test(targetId) || !assignment || typeof assignment !== "object" || Array.isArray(assignment)) {
+                throw Object.assign(new Error("INVALID_SHARED_ASSIGNMENT"), { code: "INVALID_SHARED_ASSIGNMENT" });
+            }
+        }
+    }
+
     const serialized = JSON.stringify(config);
 
     if (
@@ -379,56 +407,57 @@ function campaignIsActive(block, timezone, now = new Date()) {
  * Không truy vấn database.
  */
 function buildPublicConfig(config, toolId) {
-    if (
-        config.enabled === false ||
-        config.published !== true
-    ) {
-        return {
-            enabled: false,
-            blocks: [],
-            workspaceEffect: {
-                enabled: false
-            }
-        };
+    if (config.enabled === false || config.published !== true) {
+        return { enabled: false, blocks: [], items: [], workspaceEffect: { enabled: false } };
     }
 
     const source = config.tools?.[toolId];
-
     if (!source || source.enabled === false) {
-        return {
-            enabled: false,
-            blocks: [],
-            workspaceEffect: {
-                enabled: false
-            }
-        };
+        return { enabled: false, blocks: [], items: [], workspaceEffect: { enabled: false } };
     }
 
-    const timezone =
-        source.timezone ||
-        config.scheduler?.timezone ||
-        DEFAULT_TZ;
-
+    const timezone = source.timezone || config.scheduler?.timezone || DEFAULT_TZ;
     const sourceBlocks = Array.isArray(source.blocks)
         ? source.blocks
-        : (
-            Array.isArray(source.items)
-                ? source.items
-                : []
-        );
+        : (Array.isArray(source.items) ? source.items : []);
 
-    const blocks = sourceBlocks
+    // Local campaigns remain unchanged. Shared banners are copied and normalized
+    // to the field names consumed by the existing Right Sidebar runtime.
+    const localBlocks = sourceBlocks.map((block, index) => ({
+        ...block,
+        image: block.image || block.imageUrl || "",
+        href: block.href || block.linkUrl || block.link || "",
+        _shared: false,
+        _sortOrder: Number(block.order ?? index)
+    }));
+
+    const sharedBlocks = [];
+    const library = config.sharedCampaigns || {};
+    const assignments = config.sharedAssignments || {};
+
+    for (const [sharedId, targets] of Object.entries(assignments)) {
+        const assignment = targets?.[toolId];
+        const sourceBlock = library[sharedId];
+        if (!assignment || assignment.enabled === false || !sourceBlock) continue;
+
+        sharedBlocks.push({
+            ...sourceBlock,
+            id: `shared-${sharedId}`,
+            image: sourceBlock.image || sourceBlock.imageUrl || "",
+            href: sourceBlock.href || sourceBlock.linkUrl || sourceBlock.link || "",
+            enabled: sourceBlock.enabled !== false && assignment.enabled !== false,
+            _shared: true,
+            _sharedId: sharedId,
+            _sortOrder: Number(assignment.order ?? sourceBlock.order ?? 0)
+        });
+    }
+
+    const blocks = [...localBlocks, ...sharedBlocks]
         .filter(block => campaignIsActive(block, timezone))
-        .sort(
-            (a, b) =>
-                Number(a.order || 0) -
-                Number(b.order || 0)
-        );
+        .sort((a, b) => a._sortOrder - b._sortOrder)
+        .map(({ _sortOrder, ...block }) => block);
 
-    const effect =
-        source.workspaceEffect ||
-        config.workspaceEffect ||
-        { enabled: false };
+    const effect = source.workspaceEffect || config.workspaceEffect || { enabled: false };
 
     return {
         enabled: true,
