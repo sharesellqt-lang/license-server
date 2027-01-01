@@ -84,8 +84,20 @@ function validateConfig(config) {
         if (!/^[a-zA-Z0-9_-]{1,160}$/.test(sharedId) || !block || typeof block !== "object" || Array.isArray(block)) {
             throw Object.assign(new Error("INVALID_SHARED_BLOCK"), { code: "INVALID_SHARED_BLOCK" });
         }
-        if (block.type !== "banner") {
-            throw Object.assign(new Error("INVALID_SHARED_BLOCK"), { code: "INVALID_SHARED_BLOCK" });
+        const allowedSharedTypes = new Set([
+            "banner",
+            "card",
+            "html",
+            "iframe",
+            "adsense",
+            "gam"
+        ]);
+
+        if (!allowedSharedTypes.has(block.type)) {
+            throw Object.assign(
+                new Error("INVALID_SHARED_BLOCK"),
+                { code: "INVALID_SHARED_BLOCK" }
+            );
         }
     }
 
